@@ -1,10 +1,206 @@
 @import "tailwindcss";
 
+/* ── Fonts ── */
 body {
   font-family: "Inter", system-ui, -apple-system, sans-serif;
 }
 
-/* Smooth page transitions */
+/* ── Green gradient background ── */
+.bg-main-gradient {
+  background: linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 30%, #f8fafc 70%, #f0fdf4 100%);
+}
+
+/* ── Dark theme ──
+   Remaps the Tailwind palette variables instead of adding dark: variants to
+   every component: light tints become dark surfaces, dark text becomes light. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --color-white: #121b18;
+  --color-slate-50: #131c1a;  --color-gray-50: #131c1a;
+  --color-slate-100: #1b2623; --color-gray-100: #1b2623;
+  --color-slate-200: #26332f; --color-gray-200: #26332f;
+  --color-slate-300: #3a4a45; --color-gray-300: #3a4a45;
+  --color-slate-400: #6b7d77; --color-gray-400: #6b7d77;
+  --color-slate-500: #94a3a0; --color-gray-500: #94a3a0;
+  --color-slate-600: #b4c0bd; --color-gray-600: #b4c0bd;
+  --color-slate-700: #cfd8d6; --color-gray-700: #cfd8d6;
+  --color-slate-800: #e2e8e6; --color-gray-800: #e2e8e6;
+  --color-slate-900: #f1f5f4; --color-gray-900: #f1f5f4;
+  --color-emerald-50: #0f2a20;
+  --color-emerald-100: #12362a;
+  --color-emerald-200: #175040;
+  --color-emerald-300: #1f6b52;
+  --color-emerald-700: #34d399;
+  --color-emerald-800: #6ee7b7;
+  --color-red-50: #2a1414;
+  --color-red-200: #5c2626;
+  --color-red-700: #fca5a5;
+}
+/* text-white sits on green buttons/gradients: keep it white */
+html[data-theme="dark"] [class*="text-white"] { --color-white: #fff; }
+html[data-theme="dark"] .bg-main-gradient {
+  background: linear-gradient(135deg, #0b1411 0%, #0d1814 30%, #0f1513 70%, #0b1411 100%);
+}
+html[data-theme="dark"] .animate-shimmer {
+  background: linear-gradient(90deg, #12362a 25%, #175040 50%, #12362a 75%);
+  background-size: 200% 100%;
+}
+html[data-theme="dark"] .custom-scrollbar::-webkit-scrollbar-thumb { background: #3a4a45; }
+html[data-theme="dark"] .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #6b7d77; }
+
+/* ── Robot mascot: 10s loop — wave & say hi, turn to read phone, turn back ── */
+.rm-f { transform-box: view-box; animation-duration: 10s; animation-iteration-count: infinite; animation-timing-function: ease-in-out; }
+@keyframes rm-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+@keyframes rm-body { 0%,40%,88%,100% { transform: translateX(0); } 48%,80% { transform: translateX(6px); } }
+@keyframes rm-turn { 0%,40%,88%,100% { transform: translateX(0) scaleX(1); } 48%,80% { transform: translateX(13px) scaleX(0.75); } }
+@keyframes rm-head-sq { 0%,40%,88%,100% { transform: translateX(0) scaleX(1); } 48%,80% { transform: translateX(5px) scaleX(0.9); } }
+@keyframes rm-ear-l { 0%,40%,88%,100% { opacity: 1; } 48%,80% { opacity: 0; } }
+@keyframes rm-arm-r { 0% { transform: rotate(0); } 6% { transform: rotate(24deg); } 12% { transform: rotate(-14deg); } 18% { transform: rotate(24deg); } 24% { transform: rotate(-14deg); } 30% { transform: rotate(20deg); } 38% { transform: rotate(0); } 48%,56% { transform: rotate(72deg); } 62% { transform: rotate(60deg); } 68% { transform: rotate(72deg); } 80% { transform: rotate(72deg); } 90%,100% { transform: rotate(0); } }
+@keyframes rm-arm-l { 0%,100% { transform: rotate(0); } 50% { transform: rotate(-10deg); } }
+@keyframes rm-hi { 0%,3% { opacity: 0; transform: translateY(6px) scale(0.6); } 8%,34% { opacity: 1; transform: translateY(0) scale(1); } 40%,100% { opacity: 0; transform: translateY(-4px) scale(0.9); } }
+@keyframes rm-idle { 0%,42% { opacity: 1; transform: scale(1); } 46%,92% { opacity: 0; transform: scale(0.5); } 97%,100% { opacity: 1; transform: scale(1); } }
+@keyframes rm-msg1 { 0%,47% { opacity: 0; transform: translateY(20px); } 52%,66% { opacity: 1; transform: translateY(0); } 72%,82% { opacity: 1; transform: translateY(-26px); } 88%,100% { opacity: 0; transform: translateY(-26px); } }
+@keyframes rm-msg2 { 0%,56% { opacity: 0; transform: translateY(20px); } 61%,72% { opacity: 1; transform: translateY(0); } 76%,82% { opacity: 1; transform: translateY(-26px); } 88%,100% { opacity: 0; transform: translateY(-26px); } }
+@keyframes rm-msg3 { 0%,76% { opacity: 0; transform: translateY(20px); } 80%,84% { opacity: 1; transform: translateY(0); } 88%,100% { opacity: 0; transform: translateY(0); } }
+@keyframes blink { 0%,92%,100% { transform: scaleY(1); } 96% { transform: scaleY(0.1); } }
+@keyframes shadow-pulse { 0%,100% { transform: scaleX(1); opacity: 0.6; } 50% { transform: scaleX(0.85); opacity: 0.4; } }
+@keyframes antenna-ping { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+@keyframes rm-gear { to { transform: rotate(360deg); } }
+.rm-float { animation-name: rm-float; animation-duration: 4s; }
+.rm-body { animation-name: rm-body; }
+.rm-turn { animation-name: rm-turn; transform-box: fill-box; transform-origin: center; }
+.rm-head-sq { animation-name: rm-head-sq; transform-box: fill-box; transform-origin: center; }
+.rm-ear-l { animation-name: rm-ear-l; }
+.rm-arm-r { animation-name: rm-arm-r; transform-origin: 138px 134px; }
+.rm-arm-l { animation-name: rm-arm-l; animation-duration: 4s; transform-origin: 58px 138px; }
+.rm-hi { animation-name: rm-hi; transform-box: fill-box; transform-origin: bottom left; }
+.rm-idle { animation-name: rm-idle; transform-box: fill-box; transform-origin: center; }
+.rm-msg1 { animation-name: rm-msg1; }
+.rm-msg2 { animation-name: rm-msg2; }
+.rm-msg3 { animation-name: rm-msg3; }
+.rm-eye { animation: blink 5s infinite; transform-box: fill-box; transform-origin: center; }
+.rm-shadow { animation: shadow-pulse 4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+.rm-antenna { animation: antenna-ping 1.8s ease-in-out infinite; }
+.rm-gear { animation: rm-gear 10s linear infinite; transform-box: fill-box; transform-origin: center; }
+
+/* ── Floating animation for mascot ── */
+@keyframes float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+}
+.animate-float {
+  animation: float 4s ease-in-out infinite;
+}
+
+/* ── Gentle pulse glow ── */
+@keyframes pulse-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.2); }
+  50% { box-shadow: 0 0 20px 4px rgba(16, 185, 129, 0.15); }
+}
+.animate-pulse-glow {
+  animation: pulse-glow 3s ease-in-out infinite;
+}
+
+/* ── Slide-in sidebar ── */
+@keyframes slide-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+.animate-slide-in-left {
+  animation: slide-in-left 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ── Slide-in panel (datasets) ── */
+@keyframes slide-in-right-panel {
+  from { transform: translateX(-20px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+.animate-slide-in-panel {
+  animation: slide-in-right-panel 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ── Fade in up (messages) ── */
+@keyframes fade-in-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-in-up {
+  animation: fade-in-up 0.3s ease-out;
+}
+
+/* ── Fade in (modal backdrop) ── */
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.animate-fade-in {
+  animation: fade-in 0.2s ease-out;
+}
+
+/* ── Scale in (modal card) ── */
+@keyframes scale-in {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+.animate-scale-in {
+  animation: scale-in 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ── Dot bounce loading ── */
+@keyframes dot-bounce {
+  0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+  40% { transform: scale(1); opacity: 1; }
+}
+.dot-bounce-1 { animation: dot-bounce 1.4s infinite ease-in-out; animation-delay: 0s; }
+.dot-bounce-2 { animation: dot-bounce 1.4s infinite ease-in-out; animation-delay: 0.16s; }
+.dot-bounce-3 { animation: dot-bounce 1.4s infinite ease-in-out; animation-delay: 0.32s; }
+
+/* ── Shimmer for processing state ── */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.animate-shimmer {
+  background: linear-gradient(90deg, #d1fae5 25%, #a7f3d0 50%, #d1fae5 75%);
+  background-size: 200% 100%;
+  animation: shimmer 2s infinite linear;
+}
+
+/* ── Scrollbar styling ── */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 5px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #d1d5db;
+  border-radius: 999px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #9ca3af;
+}
+
+/* ── Reduced motion ── */
+@media (prefers-reduced-motion: reduce) {
+  .animate-float,
+  .animate-pulse-glow,
+  .animate-slide-in-left,
+  .animate-slide-in-panel,
+  .animate-fade-in-up,
+  .animate-fade-in,
+  .animate-scale-in,
+  .animate-shimmer,
+  .rm-f, .rm-eye, .rm-shadow, .rm-antenna, .rm-gear {
+    animation: none !important;
+  }
+  .dot-bounce-1, .dot-bounce-2, .dot-bounce-3 {
+    animation: none !important;
+    opacity: 0.6;
+  }
+}
+
+/* ── Page enter ── */
 .page-enter {
   opacity: 0;
   transform: translateY(8px);

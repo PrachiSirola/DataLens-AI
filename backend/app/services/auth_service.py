@@ -1,136 +1,240 @@
-"""Core authentication business logic — registration, login, sessions."""
+"""Authentication service — user creation, sessions, guest management."""
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from bson import ObjectId
-from pymongo.errors import DuplicateKeyError
-
-from app.config import settings
-from app.database import get_db
+from app.database import db
 from app.utils.security import hash_password, verify_password, generate_session_id
+from app.config import settings
+import logging
+
+logger = logging.getLogger(__name__)
 
 
-# ── User registration ────────────────────────────────────────────
+def _sanitize_user(doc: dict) -> dict:
+    """Convert a MongoDB user document to a safe dict for the client."""
+    return {
+        "id": str(doc["_id"]),
+        "email": doc.get("email", ""),
+        "name": doc.get("name", ""),
+        "role": doc.get("role", "user"),
+        "is_active": doc.get("is_active", True),
+        "created_at": doc.get("created_at"),
+    }
 
-async def register_user(
-    email: str, password: str, name: str, invitation_code: str
+
+# ── Guest Users ──────────────────────────────────────────────────────
+
+async def create_guest_user() -> dict:
+    """Create a guest user with a UUID-based email and no password."""
+    users = db.client[db.db_name]["users"]
+    guest_email = f"guest_{uuid.uuid4().hex[:12]}@datalensai.local"
+    now = datetime.now(timezone.utc)
+
+    doc = {
+        "email": guest_email,
+        "password_hash": None,
+        "name": "Guest",
+        "role": "guest",
+        "is_active": True,
+        "created_at": now,
+        "last_active_at": now,
+    }
+    result = await users.insert_one(doc)
+    doc["_id"] = result.inserted_id
+    return _sanitize_user(doc)
+
+
+async def upgrade_guest(
+    guest_user_id: str,
+    email: str,
+    password_hash: str,
+    name: str,
 ) -> dict:
+    """Upgrade a guest user to a registered user (in-place).
+
+    Accepts a pre-hashed password (from OTP verification flow).
     """
-    Register a new user after validating the invitation code.
-    Returns the created user document (without password_hash).
-    Raises ValueError on validation failures.
+    users = db.client[db.db_name]["users"]
+
+    # Check email isn't already taken by another user
+    existing = await users.find_one({"email": email})
+    if existing and str(existing["_id"]) != guest_user_id:
+        raise ValueError("Email already registered")
+
+    result = await users.find_one_and_update(
+        {"_id": ObjectId(guest_user_id), "role": "guest"},
+        {
+            "$set": {
+                "email": email,
+                "password_hash": password_hash,
+                "name": name,
+                "role": "user",
+                "last_active_at": datetime.now(timezone.utc),
+            }
+        },
+        return_document=True,
+    )
+    if not result:
+        raise ValueError("Guest user not found or already upgraded")
+
+    return _sanitize_user(result)
+
+
+# ── Registration & Login ─────────────────────────────────────────────
+
+async def register_user(email: str, password_hash: str, name: str) -> dict:
+    """Create a new registered user.
+
+    Accepts a pre-hashed password (from OTP verification flow).
     """
-    db = get_db()
+    users = db.client[db.db_name]["users"]
 
-    # 1. Validate invitation code
-    code_doc = await db.invitation_codes.find_one({"code": invitation_code})
-    if not code_doc:
-        raise ValueError("Invalid invitation code.")
-    if not code_doc.get("is_active", False):
-        raise ValueError("This invitation code has been deactivated.")
-    expires_at = code_doc.get("expires_at")
-    if expires_at:
-        now = datetime.now(timezone.utc)
-
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if expires_at < now:
-            raise ValueError("This invitation code has expired.")
-    if code_doc.get("current_uses", 0) >= code_doc.get("max_uses", 1):
-        raise ValueError("This invitation code has reached its usage limit.")
-
+    existing = await users.find_one({"email": email})
+    if existing:
+        raise ValueError("Email already registered")
 
     now = datetime.now(timezone.utc)
-    user_doc = {
-        "email": email.lower().strip(),
-        "password_hash": hash_password(password),
-        "name": name.strip(),
+    doc = {
+        "email": email,
+        "password_hash": password_hash,
+        "name": name,
         "role": "user",
         "is_active": True,
-        "invited_by_code": invitation_code,
         "created_at": now,
-        "updated_at": now,
+        "last_active_at": now,
     }
-    try:
-        result = await db.users.insert_one(user_doc)
-    except DuplicateKeyError:
-        raise ValueError("An account with this email already exists.")
+    result = await users.insert_one(doc)
+    doc["_id"] = result.inserted_id
+    return _sanitize_user(doc)
 
-
-    await db.invitation_codes.update_one(
-        {"_id": code_doc["_id"]},
-        {"$inc": {"current_uses": 1}},
-    )
-
-    user_doc["_id"] = result.inserted_id
-    return _sanitize_user(user_doc)
 
 async def authenticate_user(email: str, password: str) -> dict:
-    """
-    Validate credentials and return the user document.
-    Raises ValueError on failure.
-    """
-    db = get_db()
-    user = await db.users.find_one({"email": email.lower().strip()})
+    """Validate credentials and return user dict or raise ValueError."""
+    users = db.client[db.db_name]["users"]
+    user = await users.find_one({"email": email})
+
     if not user:
-        raise ValueError("Invalid email or password.")
-    if not user.get("is_active", True):
-        raise ValueError("This account has been deactivated.")
+        raise ValueError("Invalid email or password")
+
+    if user.get("role") == "guest":
+        raise ValueError("Invalid email or password")
+
+    if not user.get("password_hash"):
+        raise ValueError("Invalid email or password")
+
     if not verify_password(password, user["password_hash"]):
-        raise ValueError("Invalid email or password.")
+        raise ValueError("Invalid email or password")
+
+    if not user.get("is_active", True):
+        raise ValueError("Account is deactivated")
+
+    # Update last active
+    await users.update_one(
+        {"_id": user["_id"]},
+        {"$set": {"last_active_at": datetime.now(timezone.utc)}},
+    )
     return _sanitize_user(user)
 
 
+# ── Sessions ─────────────────────────────────────────────────────────
+
 async def create_session(user_id: str) -> str:
-    """Create a server-side session and return the session_id token."""
-    db = get_db()
+    """Create a new session and return the session_id."""
+    sessions = db.client[db.db_name]["sessions"]
     session_id = generate_session_id()
     now = datetime.now(timezone.utc)
-    await db.sessions.insert_one({
-        "session_id": session_id,
-        "user_id": ObjectId(user_id),
-        "created_at": now,
-        "expires_at": now + timedelta(hours=settings.session_expire_hours),
-    })
+
+    await sessions.insert_one(
+        {
+            "session_id": session_id,
+            "user_id": user_id,
+            "created_at": now,
+            "expires_at": now + timedelta(seconds=settings.session_max_age),
+        }
+    )
     return session_id
 
 
 async def get_session_user(session_id: str) -> dict | None:
-    """Look up session → user. Returns sanitized user or None."""
-    db = get_db()
-    session = await db.sessions.find_one({"session_id": session_id})
+    """Look up a session and return the associated user, or None."""
+    sessions = db.client[db.db_name]["sessions"]
+    session = await sessions.find_one({"session_id": session_id})
+
     if not session:
         return None
-    session_expiry = session["expires_at"]
-    if session_expiry.tzinfo is None:
-        session_expiry = session_expiry.replace(tzinfo=timezone.utc)
-    if session_expiry < datetime.now(timezone.utc):
-        await db.sessions.delete_one({"_id": session["_id"]})
+
+    if datetime.now(timezone.utc).replace(tzinfo=None) > session["expires_at"].replace(tzinfo=None):
+        await sessions.delete_one({"session_id": session_id})
         return None
-    user = await db.users.find_one({"_id": session["user_id"]})
-    if not user or not user.get("is_active", True):
+
+    users = db.client[db.db_name]["users"]
+    user = await users.find_one({"_id": ObjectId(session["user_id"])})
+    if not user:
         return None
+
     return _sanitize_user(user)
 
 
-async def delete_session(session_id: str) -> None:
-    """Delete a session (logout)."""
-    db = get_db()
-    await db.sessions.delete_one({"session_id": session_id})
+async def delete_session(session_id: str):
+    """Delete a single session."""
+    sessions = db.client[db.db_name]["sessions"]
+    await sessions.delete_one({"session_id": session_id})
 
 
-async def delete_all_user_sessions(user_id: str) -> None:
-    """Nuke all sessions for a user (forced logout everywhere)."""
-    db = get_db()
-    await db.sessions.delete_many({"user_id": ObjectId(user_id)})
+async def delete_all_user_sessions(user_id: str):
+    """Delete all sessions for a user."""
+    sessions = db.client[db.db_name]["sessions"]
+    await sessions.delete_many({"user_id": user_id})
 
 
-def _sanitize_user(doc: dict) -> dict:
-    """Strip password_hash from user document and stringify _id."""
-    return {
-        "id": str(doc["_id"]),
-        "email": doc["email"],
-        "name": doc["name"],
-        "role": doc.get("role", "user"),
-        "is_active": doc.get("is_active", True),
-        "created_at": doc["created_at"],
-    }
+# ── Guest Cleanup ────────────────────────────────────────────────────
+
+async def cleanup_stale_guests(max_age_days: int = 7):
+    """Remove guest users inactive for more than max_age_days and their data."""
+    users = db.client[db.db_name]["users"]
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
+
+    cursor = users.find(
+        {"role": "guest", "last_active_at": {"$lt": cutoff}},
+        {"_id": 1},
+    )
+
+    count = 0
+    async for guest in cursor:
+        guest_id = str(guest["_id"])
+        await _delete_user_data(guest_id)
+        await users.delete_one({"_id": guest["_id"]})
+        count += 1
+
+    if count:
+        logger.info(f"Cleaned up {count} stale guest account(s)")
+
+
+async def delete_guest_data(user_id: str):
+    """Delete all data associated with a guest user."""
+    await _delete_user_data(user_id)
+
+
+async def _delete_user_data(user_id: str):
+    """Delete datasets, sessions, and DuckDB files for a user."""
+    from pathlib import Path
+
+    # Delete datasets
+    datasets = db.client[db.db_name]["datasets"]
+    await datasets.delete_many({"user_id": user_id})
+
+    # Delete sessions
+    sessions = db.client[db.db_name]["sessions"]
+    await sessions.delete_many({"user_id": user_id})
+
+    # Delete DuckDB file
+    duckdb_path = settings.duckdb_dir / f"{user_id}.duckdb"
+    if duckdb_path.exists():
+        duckdb_path.unlink()
+
+    # Delete uploads directory
+    uploads_path = settings.uploads_dir / user_id
+    if uploads_path.exists():
+        import shutil
+        shutil.rmtree(uploads_path, ignore_errors=True)

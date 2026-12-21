@@ -1,172 +1,129 @@
 import {
-  BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
-  ScatterChart, Scatter,
-  XAxis, YAxis, Tooltip, CartesianGrid, Legend, ResponsiveContainer,
+  BarChart,
+  Bar,
+  LineChart,
+  Line,
+  PieChart,
+  Pie,
+  Cell,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ResponsiveContainer,
 } from "recharts";
 
+/* Green-centric palette */
 const COLORS = [
-  "#10b981", "#06b6d4", "#0d9488", "#f59e0b", "#ef4444",
-  "#8b5cf6", "#ec4899", "#14b8a6", "#f97316", "#3b82f6",
+  "#10b981", // emerald-500
+  "#059669", // emerald-600
+  "#34d399", // emerald-400
+  "#6ee7b7", // emerald-300
+  "#064e3b", // emerald-900
+  "#0d9488", // teal-600
+  "#14b8a6", // teal-500
+  "#2dd4bf", // teal-400
+  "#0ea5e9", // sky-500
+  "#8b5cf6", // violet-500
 ];
 
-export default function QueryChart({ data, config }) {
-  if (!config || !data || data.length === 0 || config.type === "none") return null;
+const CUSTOM_TOOLTIP_STYLE = {
+  backgroundColor: "rgba(255,255,255,0.92)",
+  border: "1px solid #d1fae5",
+  borderRadius: "12px",
+  padding: "8px 12px",
+  boxShadow: "0 4px 12px rgba(0,0,0,0.08)",
+  fontSize: "12px",
+};
 
-  const { type, x_key, y_keys = [], title } = config;
+export default function QueryChart({ chart, data }) {
+  if (!chart || !data || data.length === 0) return null;
 
-  const commonProps = {
-    width: "100%",
-    height: 320,
+  const { type, x_key, y_keys, x_label, y_label } = chart;
+  const keys = y_keys || [Object.keys(data[0]).find((k) => k !== x_key)];
+
+  const commonAxisProps = {
+    tick: { fontSize: 11, fill: "#64748b" },
+    axisLine: { stroke: "#e2e8f0" },
+    tickLine: false,
   };
 
-  const renderChart = () => {
-    switch (type) {
-      case "bar":
-        return (
-          <ResponsiveContainer {...commonProps}>
-            <BarChart data={data} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis
-                dataKey={x_key}
-                tick={{ fontSize: 11, fill: "#64748b" }}
-                tickLine={false}
-                axisLine={{ stroke: "#e2e8f0" }}
-              />
-              <YAxis
-                tick={{ fontSize: 11, fill: "#64748b" }}
-                tickLine={false}
-                axisLine={false}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: "#fff",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: 8,
-                  fontSize: 12,
-                }}
-              />
-              {y_keys.length > 1 && <Legend wrapperStyle={{ fontSize: 12 }} />}
-              {y_keys.map((key, i) => (
-                <Bar key={key} dataKey={key} fill={COLORS[i % COLORS.length]} radius={[4, 4, 0, 0]} />
-              ))}
-            </BarChart>
-          </ResponsiveContainer>
-        );
+  if (type === "pie") {
+    const nameKey = x_key || Object.keys(data[0])[0];
+    const valueKey = keys[0] || Object.keys(data[0])[1];
 
-      case "line":
-        return (
-          <ResponsiveContainer {...commonProps}>
-            <LineChart data={data} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis
-                dataKey={x_key}
-                tick={{ fontSize: 11, fill: "#64748b" }}
-                tickLine={false}
-                axisLine={{ stroke: "#e2e8f0" }}
-              />
-              <YAxis
-                tick={{ fontSize: 11, fill: "#64748b" }}
-                tickLine={false}
-                axisLine={false}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: "#fff",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: 8,
-                  fontSize: 12,
-                }}
-              />
-              {y_keys.length > 1 && <Legend wrapperStyle={{ fontSize: 12 }} />}
-              {y_keys.map((key, i) => (
-                <Line
-                  key={key}
-                  type="monotone"
-                  dataKey={key}
-                  stroke={COLORS[i % COLORS.length]}
-                  strokeWidth={2}
-                  dot={{ r: 3 }}
-                  activeDot={{ r: 5 }}
-                />
-              ))}
-            </LineChart>
-          </ResponsiveContainer>
-        );
+    return (
+      <ResponsiveContainer width="100%" height={280}>
+        <PieChart>
+          <Pie
+            data={data}
+            dataKey={valueKey}
+            nameKey={nameKey}
+            cx="50%"
+            cy="50%"
+            outerRadius={100}
+            innerRadius={40}
+            paddingAngle={2}
+            label={({ name, percent }) =>
+              `${name} ${(percent * 100).toFixed(0)}%`
+            }
+            labelLine={{ stroke: "#94a3b8" }}
+          >
+            {data.map((_, i) => (
+              <Cell key={i} fill={COLORS[i % COLORS.length]} />
+            ))}
+          </Pie>
+          <Tooltip contentStyle={CUSTOM_TOOLTIP_STYLE} />
+          <Legend wrapperStyle={{ fontSize: "11px" }} />
+        </PieChart>
+      </ResponsiveContainer>
+    );
+  }
 
-      case "pie":
-        return (
-          <ResponsiveContainer {...commonProps}>
-            <PieChart>
-              <Pie
-                data={data}
-                dataKey={y_keys[0]}
-                nameKey={x_key}
-                cx="50%"
-                cy="50%"
-                outerRadius={120}
-                label={({ name, percent }) =>
-                  `${name}: ${(percent * 100).toFixed(0)}%`
-                }
-                labelLine={{ stroke: "#94a3b8" }}
-              >
-                {data.map((_, i) => (
-                  <Cell key={i} fill={COLORS[i % COLORS.length]} />
-                ))}
-              </Pie>
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: "#fff",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: 8,
-                  fontSize: 12,
-                }}
-              />
-            </PieChart>
-          </ResponsiveContainer>
-        );
+  if (type === "line") {
+    return (
+      <ResponsiveContainer width="100%" height={280}>
+        <LineChart data={data}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+          <XAxis dataKey={x_key} {...commonAxisProps} label={x_label ? { value: x_label, position: "insideBottom", offset: -5, fontSize: 11, fill: "#94a3b8" } : undefined} />
+          <YAxis {...commonAxisProps} label={y_label ? { value: y_label, angle: -90, position: "insideLeft", fontSize: 11, fill: "#94a3b8" } : undefined} />
+          <Tooltip contentStyle={CUSTOM_TOOLTIP_STYLE} />
+          {keys.length > 1 && <Legend wrapperStyle={{ fontSize: "11px" }} />}
+          {keys.map((key, i) => (
+            <Line
+              key={key}
+              type="monotone"
+              dataKey={key}
+              stroke={COLORS[i % COLORS.length]}
+              strokeWidth={2}
+              dot={{ r: 3, fill: COLORS[i % COLORS.length] }}
+              activeDot={{ r: 5 }}
+            />
+          ))}
+        </LineChart>
+      </ResponsiveContainer>
+    );
+  }
 
-      case "scatter":
-        return (
-          <ResponsiveContainer {...commonProps}>
-            <ScatterChart margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis
-                dataKey={x_key}
-                name={x_key}
-                tick={{ fontSize: 11, fill: "#64748b" }}
-                tickLine={false}
-              />
-              <YAxis
-                dataKey={y_keys[0]}
-                name={y_keys[0]}
-                tick={{ fontSize: 11, fill: "#64748b" }}
-                tickLine={false}
-                axisLine={false}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: "#fff",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: 8,
-                  fontSize: 12,
-                }}
-              />
-              <Scatter data={data} fill={COLORS[0]} />
-            </ScatterChart>
-          </ResponsiveContainer>
-        );
-
-      default:
-        return null;
-    }
-  };
-
+  /* Default: bar chart */
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-4">
-      {title && (
-        <h3 className="text-sm font-semibold text-slate-700 mb-3">{title}</h3>
-      )}
-      {renderChart()}
-    </div>
+    <ResponsiveContainer width="100%" height={280}>
+      <BarChart data={data}>
+        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+        <XAxis dataKey={x_key} {...commonAxisProps} label={x_label ? { value: x_label, position: "insideBottom", offset: -5, fontSize: 11, fill: "#94a3b8" } : undefined} />
+        <YAxis {...commonAxisProps} label={y_label ? { value: y_label, angle: -90, position: "insideLeft", fontSize: 11, fill: "#94a3b8" } : undefined} />
+        <Tooltip contentStyle={CUSTOM_TOOLTIP_STYLE} />
+        {keys.length > 1 && <Legend wrapperStyle={{ fontSize: "11px" }} />}
+        {keys.map((key, i) => (
+          <Bar
+            key={key}
+            dataKey={key}
+            fill={COLORS[i % COLORS.length]}
+            radius={[4, 4, 0, 0]}
+          />
+        ))}
+      </BarChart>
+    </ResponsiveContainer>
   );
 }

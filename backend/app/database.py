@@ -1,36 +1,50 @@
-"""MongoDB async connection via Motor."""
+"""MongoDB connection and index setup via Motor."""
 
-from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
+from motor.motor_asyncio import AsyncIOMotorClient
 from app.config import settings
+import logging
 
-_client: AsyncIOMotorClient | None = None
-_db: AsyncIOMotorDatabase | None = None
-
-
-async def connect_db() -> None:
-    """Open the Motor client and set up indexes."""
-    global _client, _db
-    _client = AsyncIOMotorClient(settings.mongodb_uri)
-    _db = _client[settings.database_name]
-
-    # Unique indexes
-    await _db.users.create_index("email", unique=True)
-    await _db.sessions.create_index("session_id", unique=True)
-    await _db.sessions.create_index("expires_at", expireAfterSeconds=0)  # TTL
-    await _db.invitation_codes.create_index("code", unique=True)
+logger = logging.getLogger(__name__)
 
 
-async def close_db() -> None:
-    """Close the Motor client."""
-    global _client, _db
-    if _client:
-        _client.close()
-    _client = None
-    _db = None
+class Database:
+    client: AsyncIOMotorClient = None
+    db_name: str = settings.db_name
+
+    async def connect(self):
+        self.client = AsyncIOMotorClient(settings.mongodb_url, tz_aware=True)
+        database = self.client[self.db_name]
+
+        # Users indexes
+        await database["users"].create_index("email", unique=True)
+        await database["users"].create_index("role")
+        await database["users"].create_index([("role", 1), ("last_active_at", 1)])
+
+        # Sessions indexes
+        await database["sessions"].create_index("session_id", unique=True)
+        await database["sessions"].create_index("expires_at", expireAfterSeconds=0)
+
+        # OTP verifications indexes
+        await database["otp_verifications"].create_index("email", unique=True)
+        await database["otp_verifications"].create_index(
+            "expires_at", expireAfterSeconds=1800  # 30-min buffer after 5-min expiry
+        )
+
+        # Password reset tokens
+        await database["password_resets"].create_index("token_hash", unique=True)
+        await database["password_resets"].create_index("user_id", unique=True)
+        await database["password_resets"].create_index("expires_at", expireAfterSeconds=0)
+
+        logger.info("Database indexes created")
+
+    async def disconnect(self):
+        if self.client:
+            self.client.close()
 
 
-def get_db() -> AsyncIOMotorDatabase:
-    """Return the database handle. Raises if not connected."""
-    if _db is None:
-        raise RuntimeError("Database not connected. Call connect_db() first.")
-    return _db
+db = Database()
+
+
+def get_db():
+    """Return the Motor database instance (used by dataset_service etc.)."""
+    return db.client[db.db_name]

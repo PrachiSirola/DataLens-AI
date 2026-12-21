@@ -1,148 +1,126 @@
-import { useState, useRef, useCallback } from "react";
-import { Upload, X, FileText, FileSpreadsheet, File, CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
-import { api } from "../api/client";
-
-const FILE_ICONS = {
-  csv: FileSpreadsheet,
-  xlsx: FileSpreadsheet,
-  xls: FileSpreadsheet,
-  pdf: FileText,
-  docx: File,
-};
+import { useState, useRef } from "react";
+import { Upload, FileSpreadsheet, CheckCircle2, XCircle, Loader2 } from "lucide-react";
 
 export default function FileUpload({ onUploadComplete }) {
   const [dragActive, setDragActive] = useState(false);
-  const [uploads, setUploads] = useState([]); // { id, file, status, error, dataset }
-  const inputRef = useRef(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState(null); // { success, message }
+  const fileInputRef = useRef(null);
 
-  const handleFiles = useCallback(
-    (files) => {
-      const newUploads = Array.from(files).map((file) => ({
-        id: crypto.randomUUID(),
-        file,
-        status: "uploading",
-        error: null,
-        dataset: null,
-      }));
-      setUploads((prev) => [...prev, ...newUploads]);
+  const handleDrag = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === "dragenter" || e.type === "dragover") setDragActive(true);
+    else if (e.type === "dragleave") setDragActive(false);
+  };
 
-      newUploads.forEach(async (upload) => {
-        try {
-          const dataset = await api.upload("/datasets/upload", upload.file);
-          setUploads((prev) =>
-            prev.map((u) =>
-              u.id === upload.id
-                ? { ...u, status: "done", dataset }
-                : u
-            )
-          );
-          onUploadComplete?.(dataset);
-        } catch (err) {
-          setUploads((prev) =>
-            prev.map((u) =>
-              u.id === upload.id
-                ? { ...u, status: "error", error: err.message }
-                : u
-            )
-          );
-        }
+  const processFile = async (file) => {
+    if (!file) return;
+    setUploading(true);
+    setUploadStatus(null);
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const res = await fetch("/api/datasets/upload", {
+        method: "POST",
+        credentials: "include",
+        body: formData,
       });
-    },
-    [onUploadComplete]
-  );
+      const data = await res.json();
+
+      if (res.ok) {
+        setUploadStatus({ success: true, message: data.message || `${file.name} uploaded!` });
+        onUploadComplete?.();
+      } else {
+        setUploadStatus({ success: false, message: data.detail || "Upload failed." });
+      }
+    } catch (err) {
+      setUploadStatus({ success: false, message: err.message });
+    } finally {
+      setUploading(false);
+      // Clear status after 4s
+      setTimeout(() => setUploadStatus(null), 4000);
+    }
+  };
 
   const handleDrop = (e) => {
     e.preventDefault();
+    e.stopPropagation();
     setDragActive(false);
-    if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+    const file = e.dataTransfer.files?.[0];
+    processFile(file);
   };
 
-  const handleDragOver = (e) => {
-    e.preventDefault();
-    setDragActive(true);
+  const handleChange = (e) => {
+    const file = e.target.files?.[0];
+    processFile(file);
+    e.target.value = "";
   };
-
-  const removeUpload = (id) => {
-    setUploads((prev) => prev.filter((u) => u.id !== id));
-  };
-
-  const ext = (name) => name.split(".").pop().toLowerCase();
 
   return (
     <div className="space-y-3">
+      <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider px-1">
+        Upload Data
+      </h3>
+
       {/* Drop zone */}
       <div
+        onDragEnter={handleDrag}
+        onDragLeave={handleDrag}
+        onDragOver={handleDrag}
         onDrop={handleDrop}
-        onDragOver={handleDragOver}
-        onDragLeave={() => setDragActive(false)}
-        onClick={() => inputRef.current?.click()}
-        className={`border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-colors ${
+        onClick={() => fileInputRef.current?.click()}
+        className={`relative flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-5 cursor-pointer transition-all ${
           dragActive
-            ? "border-emerald-400 bg-emerald-50"
-            : "border-slate-200 hover:border-emerald-300 hover:bg-slate-50"
+            ? "border-emerald-400 bg-emerald-50/80 scale-[1.02]"
+            : "border-emerald-200/60 bg-emerald-50/30 hover:border-emerald-300 hover:bg-emerald-50/50"
         }`}
       >
-        <Upload className="h-8 w-8 mx-auto text-slate-400 mb-2" />
-        <p className="text-sm font-medium text-slate-700">
-          Drop files here or click to browse
-        </p>
-        <p className="text-xs text-slate-400 mt-1">
-          CSV, Excel (.xlsx, .xls) — up to 50 MB each
-        </p>
         <input
-          ref={inputRef}
+          ref={fileInputRef}
           type="file"
-          multiple
           accept=".csv,.xlsx,.xls"
           className="hidden"
-          onChange={(e) => {
-            if (e.target.files.length) handleFiles(e.target.files);
-            e.target.value = "";
-          }}
+          onChange={handleChange}
         />
+
+        {uploading ? (
+          <>
+            <Loader2 className="h-8 w-8 text-emerald-400 animate-spin" />
+            <span className="text-xs text-emerald-600 font-medium">Uploading…</span>
+          </>
+        ) : (
+          <>
+            <div className="p-2 rounded-lg bg-emerald-100/60">
+              <Upload className="h-5 w-5 text-emerald-500" />
+            </div>
+            <div className="text-center">
+              <p className="text-xs text-slate-600">
+                <span className="font-medium text-emerald-600">Click to upload</span> or drag & drop
+              </p>
+              <p className="text-[10px] text-slate-400 mt-0.5">CSV, XLS, XLSX</p>
+            </div>
+          </>
+        )}
       </div>
 
-      {/* Upload list */}
-      {uploads.length > 0 && (
-        <div className="space-y-2">
-          {uploads.map((u) => {
-            const Icon = FILE_ICONS[ext(u.file.name)] || File;
-            return (
-              <div
-                key={u.id}
-                className="flex items-center gap-3 bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm"
-              >
-                <Icon className="h-4 w-4 text-slate-400 shrink-0" />
-                <span className="truncate flex-1 text-slate-700">
-                  {u.file.name}
-                </span>
-                <span className="text-xs text-slate-400">
-                  {(u.file.size / 1024).toFixed(0)} KB
-                </span>
-                {u.status === "uploading" && (
-                  <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
-                )}
-                {u.status === "done" && (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                )}
-                {u.status === "error" && (
-                  <span className="flex items-center gap-1 text-xs text-red-500">
-                    <AlertCircle className="h-4 w-4" />
-                    {u.error}
-                  </span>
-                )}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    removeUpload(u.id);
-                  }}
-                  className="text-slate-300 hover:text-slate-500 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            );
-          })}
+      {/* Status toast */}
+      {uploadStatus && (
+        <div
+          className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs animate-fade-in ${
+            uploadStatus.success
+              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+              : "bg-red-50 text-red-700 border border-red-200"
+          }`}
+        >
+          {uploadStatus.success ? (
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <XCircle className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span className="truncate">{uploadStatus.message}</span>
         </div>
       )}
     </div>

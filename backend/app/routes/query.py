@@ -20,6 +20,8 @@ from app.services.dataset_service import (
 )
 from app.services.duckdb_engine import execute_query, get_all_column_names
 from app.services.ai_query_engine import ask_question
+from app.services.example_bank import add_example, delete_example, list_examples
+from pydantic import BaseModel, Field
 from app.services.query_router import determine_query_type, generate_knowledge_answer
 from app.services.text_search_engine import hybrid_search, has_knowledge_chunks
 
@@ -181,3 +183,30 @@ async def export_query_csv(
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=export.csv"},
     )
+
+
+
+class FeedbackRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    sql: str = Field(min_length=1, max_length=5000)
+
+
+@router.post("/feedback")
+async def query_feedback(body: FeedbackRequest, user: dict = Depends(get_current_user)):
+    """Thumbs-up: store a verified question/SQL pair to improve future answers."""
+    stored = await add_example(user["id"], body.question, body.sql)
+    return {"stored": stored}
+
+
+@router.get("/examples")
+async def get_examples(user: dict = Depends(get_current_user)):
+    """List this user's verified question/SQL pairs."""
+    return {"examples": list_examples(user["id"])}
+
+
+@router.delete("/examples/{ex_id}")
+async def remove_example(ex_id: str, user: dict = Depends(get_current_user)):
+    """Forget one verified pair so it no longer guides SQL generation."""
+    if not delete_example(user["id"], ex_id):
+        raise HTTPException(status_code=404, detail="Example not found.")
+    return {"deleted": True}

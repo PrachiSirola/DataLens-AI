@@ -75,28 +75,22 @@ ollama serve
 # (runs on http://localhost:11434 by default)
 ```
 
-### Pull the recommended model
+### Pull the base models and build `datalens-sql`
 
-**For machines with 8 GB RAM** (1 GB download, ~2 GB at runtime):
-```bash
-ollama pull qwen2.5-coder:1.5b
-```
+The app uses a custom model, `datalens-sql` (built on `qwen2.5:7b` with SQL-tuned parameters), plus `nomic-embed-text` for document search and the learned-answers example bank.
 
-**For machines with 16+ GB RAM** (better accuracy, 4.7 GB download):
 ```bash
-ollama pull qwen2.5-coder:7b
-```
-Then update `OLLAMA_MODEL=qwen2.5-coder:7b` in your `.env`.
+ollama pull qwen2.5:7b          # ~4.7 GB, needs ~8 GB free RAM at runtime
+ollama pull nomic-embed-text    # ~270 MB
 
-**For machines with 32+ GB RAM** (best accuracy, ~9 GB download):
-```bash
-ollama pull qwen2.5-coder:14b
+cd backend/ollama
+chmod +x setup.sh
+./setup.sh                      # creates the datalens-sql model from Modelfile
 ```
 
 ### Verify
 ```bash
-ollama run qwen2.5-coder:1.5b "SELECT 1+1"
-# Should output: SELECT 1+1 (or a SQL query)
+ollama list                     # should show datalens-sql and nomic-embed-text
 ```
 
 ---
@@ -123,30 +117,44 @@ cp .env.example .env
 Edit `.env` with your values:
 
 ```env
-MONGODB_URI=mongodb://localhost:27017
-DATABASE_NAME=datalensai
-SESSION_SECRET_KEY=<generate: python -c "import secrets; print(secrets.token_hex(32))">
-SESSION_EXPIRE_HOURS=24
-ADMIN_EMAIL=admin@yourdomain.com
-ADMIN_PASSWORD=<strong password>
-ADMIN_NAME=Admin
-INITIAL_INVITE_CODE=<your secret invite code>
+# MongoDB
+MONGODB_URL=mongodb://localhost:27017
+DB_NAME=datalensai
+
+# Data (per-user DuckDB files and uploads)
+DATA_DIR=./data
+
+# Session cookie (max age in seconds, default 7 days)
+SESSION_COOKIE_NAME=session_id
+SESSION_MAX_AGE=604800
+
+# Server
 HOST=0.0.0.0
 PORT=8000
 CORS_ORIGINS=http://localhost:5173
+
+# Ollama
 OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=qwen2.5-coder:1.5b
+OLLAMA_MODEL=datalens-sql
+
+# SMTP, required for sign-up OTP codes and password-reset emails
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_EMAIL=your_email@gmail.com
+SMTP_PASSWORD=your_app_password
+
+# Frontend base URL, used to build password-reset links
+FRONTEND_URL=http://localhost:5173
 ```
+
+**Gmail App Password:** enable 2-Step Verification on the Google account, open https://myaccount.google.com/apppasswords, create an app password for "Mail", and paste the 16 characters (no spaces) into `SMTP_PASSWORD`. Without SMTP, sign-up and password reset cannot deliver their emails (failures are only logged on the server).
 
 ### Start the backend
 ```bash
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-The first startup will:
-- Connect to MongoDB and create indexes
-- Create the admin user from your `.env` credentials
-- Create the initial invitation code
+On startup the backend connects to MongoDB, creates its indexes, and starts the background job that purges guest accounts inactive for 7+ days. No admin account or invitation code is needed.
 
 ---
 
@@ -164,25 +172,29 @@ npm run dev
 
 Open http://localhost:5173
 
+The frontend needs no `.env`: it calls relative `/api/...` URLs, and the Vite dev server proxies `/api` to `http://localhost:8000` (see `frontend/vite.config.js`).
+
 ### For production build
 ```bash
 npm run build
-# Serve the dist/ folder with any static file server
+# Serve frontend/dist/ and reverse-proxy /api to the backend on the same origin
 ```
+
+In production, serve the site over HTTPS and set `secure=True` on the session cookie in `backend/app/routes/auth.py`.
 
 ---
 
 ## 5. First use
 
-1. Open http://localhost:5173 in your browser
-2. Click **Register** and enter the invitation code from your `.env` (`INITIAL_INVITE_CODE`)
-3. Fill in your name, email, and password
-4. Log in and start uploading CSV/PDF/DOCX files
-5. Ask natural language questions about your data
+1. Open http://localhost:5173. You start as a **guest** with your own isolated workspace.
+2. Upload a file from the **Datasets** panel: CSV / XLSX / XLS (max 50 MB) for analytics, or PDF / DOCX for document questions.
+3. Ask questions in plain English. Answers come with a chart, a data table and **Export CSV**.
+4. Click **Correct** under a good answer to teach the model. Review or remove these under **Settings → Learned answers**.
+5. To keep your data, click **Sign Up**: enter name, email and a password, then the 6-digit code emailed to you. Your guest data moves to the new account.
 
-### Admin panel
+**Password rules:** 8–16 characters with at least one uppercase letter, lowercase letter, number and special character. A reset password must differ from your last 3 passwords.
 
-Log in with the admin credentials from `.env` to access `/admin/invitations` where you can create, list, and revoke invitation codes for other users.
+**Rate limits (per IP):** login 5/min; register and upgrade 5 per 10 min; verify-OTP 10 per 10 min; resend-OTP 3 per 10 min; forgot-password 3 per 15 min; reset-password 5 per 15 min. Exceeding them returns HTTP 429.
 
 ---
 
@@ -215,26 +227,21 @@ User question (natural language)
 - The LLM **only** translates questions to SQL and summarises results
 - **All calculations are done by DuckDB** — the LLM never computes numbers
 - If Ollama is down, a pattern-matching fallback generates basic SQL for common queries (count, average, sum, min/max, show rows)
-- MongoDB stores users, sessions, invitation codes, and dataset metadata
+- Answers you mark **Correct** are stored and the most similar ones are added to the SQL prompt as examples
+- MongoDB stores users, sessions, OTP codes, password-reset tokens, and dataset metadata
 - Each user gets an isolated DuckDB database and upload directory
 
 ---
 
-## Model recommendations by hardware
+## Using a different model
 
-| RAM | Model | Download | Quality |
-|-----|-------|----------|---------|
-| 8 GB | `qwen2.5-coder:1.5b` | ~1 GB | Good for simple queries |
-| 16 GB | `qwen2.5-coder:7b` | ~4.7 GB | Good for complex SQL |
-| 32 GB | `qwen2.5-coder:14b` | ~9 GB | Excellent accuracy |
-| 32 GB + GPU | `qwen2.5-coder:32b` | ~20 GB | Best quality, fast |
+`datalens-sql` (on `qwen2.5:7b`) is the default and what the accuracy evals in `backend/scripts/` were run against. On low-RAM machines you can point `OLLAMA_MODEL` at any pulled Ollama model instead, e.g. `qwen2.5-coder:1.5b` (~2 GB RAM, less accurate):
 
-All models run via Ollama using GGUF quantization (Q4_K_M). Change the model in `.env`:
 ```
-OLLAMA_MODEL=qwen2.5-coder:7b
+OLLAMA_MODEL=qwen2.5-coder:1.5b
 ```
 
-No restart needed — the next query picks up the new model.
+Restart the backend after changing `.env`.
 
 ---
 
@@ -246,7 +253,7 @@ pip install pytest pytest-asyncio mongomock-motor
 python -m pytest tests/ -v
 ```
 
-Tests use `mongomock_motor` (in-memory MongoDB mock) and don't require a running MongoDB or Ollama server.
+API tests use the fixtures in `tests/conftest.py`: `mongomock_motor` (in-memory MongoDB, no server needed), a seeded test user, and an automatic reset of the rate-limit counters between tests. Some query-engine tests call Ollama, so keep `ollama serve` running for the full suite.
 
 ---
 
@@ -254,9 +261,13 @@ Tests use `mongomock_motor` (in-memory MongoDB mock) and don't require a running
 
 **"Connection refused" on queries**: Make sure Ollama is running (`ollama serve`). The app still works without it using the fallback SQL generator, but with limited query understanding.
 
-**Slow first query**: Ollama loads the model into RAM on the first request. Subsequent queries are much faster. On 8 GB RAM with the 1.5B model, expect 2–5 seconds per query.
+**Slow first query**: Ollama loads the model into RAM on the first request. Subsequent queries are much faster.
 
-**"No datasets uploaded"**: Upload a CSV, PDF, or DOCX file first. The file is parsed and loaded into your personal DuckDB database.
+**"No datasets uploaded"**: Upload a CSV, XLSX, PDF, or DOCX file first. The file is parsed and loaded into your personal DuckDB database.
+
+**No OTP / reset email arrives**: Check `SMTP_EMAIL` and `SMTP_PASSWORD` in `backend/.env` (must be a Gmail App Password) and look for SMTP errors in the backend console.
+
+**"Too many attempts. Please try again in N seconds."**: An auth rate limit was hit. Wait, or restart the backend in development (counters are in memory).
 
 **MongoDB connection error**: Verify MongoDB is running: `mongosh --eval "db.runCommand({ ping: 1 })"`.
 

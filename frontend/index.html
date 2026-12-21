@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>DataLensAI</title>
+    <!-- Apply saved theme before first paint to avoid a light flash -->
+    <script>document.documentElement.dataset.theme = localStorage.getItem("datalensai-theme") || "light";</script>
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" sizes="192x192" href="/logo-192.png" />
     <link rel="apple-touch-icon" href="/logo-192.png" />

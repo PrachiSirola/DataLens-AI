@@ -1,62 +1,59 @@
 """FastAPI application entry point."""
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-
 from app.config import settings
-from app.database import connect_db, close_db
-from app.routes import auth, admin, dashboard, datasets, query
-from app.services.invitation_service import ensure_initial_code
+from app.database import db
+from app.routes import auth, dashboard, datasets, query
+from app.services.auth_service import cleanup_stale_guests
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+async def _guest_cleanup_loop():
+    """Periodically clean up stale guest accounts."""
+    while True:
+        try:
+            await cleanup_stale_guests(max_age_days=7)
+        except Exception as e:
+            logger.error(f"Guest cleanup error: {e}")
+        await asyncio.sleep(6 * 3600)  # Every 6 hours
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Startup / shutdown lifecycle."""
-    # ── Startup ──
-    await connect_db()
-    await ensure_initial_code(settings.initial_invite_code)
-    print(f"✓ MongoDB connected: {settings.database_name}")
-    print(f"✓ Initial invite code ensured")
+    """Application startup and shutdown."""
+    # Connect to MongoDB
+    await db.connect()
+    logger.info("MongoDB connected")
 
-    # Bootstrap admin if not exists
-    from app.database import get_db
-    from app.utils.security import hash_password
-    from datetime import datetime, timezone
-
-    db = get_db()
-    admin_exists = await db.users.find_one({"email": settings.admin_email.lower()})
-    if not admin_exists:
-        now = datetime.now(timezone.utc)
-        await db.users.insert_one({
-            "email": settings.admin_email.lower().strip(),
-            "password_hash": hash_password(settings.admin_password),
-            "name": settings.admin_name,
-            "role": "admin",
-            "is_active": True,
-            "invited_by_code": "bootstrap",
-            "created_at": now,
-            "updated_at": now,
-        })
-        print(f"✓ Admin user bootstrapped: {settings.admin_email}")
-    else:
-        print(f"✓ Admin user exists: {settings.admin_email}")
+    # Start guest cleanup task
+    cleanup_task = asyncio.create_task(_guest_cleanup_loop())
 
     yield
 
-    # ── Shutdown ──
-    await close_db()
-    print("✓ MongoDB disconnected")
+    # Shutdown
+    cleanup_task.cancel()
+    try:
+        await cleanup_task
+    except asyncio.CancelledError:
+        pass
+    await db.disconnect()
+    logger.info("MongoDB disconnected")
 
 
 app = FastAPI(
-    title="DataLensAI",
-    description="Upload CSV/PDF/DOCX files, ask questions in natural language, get accurate analysis powered by local AI.",
+    title="DataLens AI",
+    description="Your Intelligent Data Analyst",
     version="1.0.0",
     lifespan=lifespan,
 )
 
-# CORS for the React frontend
+# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
@@ -65,9 +62,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount route groups
+# Routes
 app.include_router(auth.router)
-app.include_router(admin.router)
 app.include_router(dashboard.router)
 app.include_router(datasets.router)
 app.include_router(query.router)
@@ -75,4 +71,4 @@ app.include_router(query.router)
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "service": "datalensai"}
+    return {"status": "ok"}

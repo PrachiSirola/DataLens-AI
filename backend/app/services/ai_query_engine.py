@@ -23,6 +23,7 @@ from app.config import settings
 from app.services.duckdb_engine import get_table_schema, execute_query, get_column_values, detect_shared_columns, select_relevant_tables
 from app.services.query_preprocessor import preprocess_query
 from app.services.query_router import build_status_enrichment
+from app.services.example_bank import similar_examples, format_examples
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +189,11 @@ async def ask_question(
     logger.info(f"Query preprocessed: '{question}' → '{effective_question}'")
 
     # 2. Generate SQL (LLM or fallback)
-    sql = await _generate_sql(effective_question, schema, conversation_history, cross_hints, date_ctx, status_hint)
+    # 1f. Retrieve verified examples (thumbs-up'd earlier) similar to this question
+    learned = format_examples(
+        await similar_examples(user_id, cleaned_question, _extract_table_names(schema))
+    )
+    sql = await _generate_sql(effective_question, schema, conversation_history, cross_hints, date_ctx, status_hint + learned)
     if sql.startswith("-- CANNOT_ANSWER"):
         reason = sql.replace("-- CANNOT_ANSWER:", "").strip()
         return _empty(f"I couldn't answer that with the available data. {reason}", question, sql)
@@ -268,6 +273,10 @@ def _build_date_hints(date_ctx: dict | None) -> str:
 
 
 # ── SQL generation ──────────────────────────────────────────────────
+
+def _extract_table_names(schema: str) -> list[str]:
+    return re.findall(r'Table "([^"]+)"', schema)
+
 
 def _extract_table_list(schema: str) -> str:
     """Build a short explicit table list from the schema string."""

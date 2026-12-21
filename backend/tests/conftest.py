@@ -1,127 +1,75 @@
 """
-Shared fixtures for auth tests.
+Shared fixtures for API tests.
 
-Uses mongomock_motor to provide an in-memory MongoDB that
-behaves like a real Motor client — no external server needed.
+Uses mongomock_motor for an in-memory MongoDB that behaves like a Motor
+client, so no MongoDB server is needed. The app lifespan is bypassed.
 """
 
-import os, asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
-from mongomock_motor import AsyncMongoMockClient
 
-# ── Ensure test env vars are set BEFORE importing app code ──────
-os.environ.update({
-    "MONGODB_URI": "mongodb://localhost:27017",  # won't actually connect
-    "DATABASE_NAME": "test_datalensai",
-    "SESSION_SECRET_KEY": "test_secret_key_that_is_at_least_32_chars_long_ok",
-    "SESSION_EXPIRE_HOURS": "24",
-    "ADMIN_EMAIL": "admin@testanalyst.com",
-    "ADMIN_PASSWORD": "TestAdmin#2026",
-    "ADMIN_NAME": "Test Admin",
-    "INITIAL_INVITE_CODE": "TEST-INVITE-CODE",
-    "HOST": "0.0.0.0",
-    "PORT": "8000",
-    "CORS_ORIGINS": "http://localhost:5173",
-    "OLLAMA_BASE_URL": "http://localhost:11434",
-    "OLLAMA_MODEL": "qwen2.5-coder:1.5b",
-})
+TEST_EMAIL = "user@testanalyst.com"
+TEST_PASSWORD = "UserPass#26"  # meets the 8-16 char upper/lower/digit/special policy
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    """Rate-limit counters are process-global; clear them so tests don't 429 each other."""
+    from app.middleware.rate_limit import _hits
+
+    _hits.clear()
+    yield
+    _hits.clear()
 
 
 @pytest_asyncio.fixture()
 async def mock_db():
-    """
-    Replace app.database internals with a mongomock_motor client.
-    Each test gets a fresh, empty database.
-    """
-    import app.database as db_mod
+    """Point app.database.db at a fresh in-memory database for each test."""
+    from mongomock_motor import AsyncMongoMockClient
+    from app.database import db
 
-    client = AsyncMongoMockClient()
-    database = client["test_datalensai"]
-
-    # Patch the module-level singletons
-    db_mod._client = client
-    db_mod._db = database
-
-    # Create indexes just like the real connect_db
+    original = (db.client, db.db_name)
+    db.client = AsyncMongoMockClient(tz_aware=True)
+    db.db_name = "test_datalensai"
+    database = db.client[db.db_name]
     await database.users.create_index("email", unique=True)
     await database.sessions.create_index("session_id", unique=True)
-    await database.invitation_codes.create_index("code", unique=True)
 
     yield database
 
-    # Cleanup
-    client.close()
-    db_mod._client = None
-    db_mod._db = None
+    db.client, db.db_name = original
 
 
 @pytest_asyncio.fixture()
 async def seeded_db(mock_db):
-    """
-    mock_db + bootstrap invitation code + admin user.
-    Mirrors what main.py lifespan does.
-    """
+    """mock_db plus one verified regular user (TEST_EMAIL / TEST_PASSWORD)."""
     from app.utils.security import hash_password
-    from app.services.invitation_service import ensure_initial_code
 
-    await ensure_initial_code("TEST-INVITE-CODE")
-
-    # Bootstrap admin
-    now = datetime.now(timezone.utc)
     await mock_db.users.insert_one({
-        "email": "admin@testanalyst.com",
-        "password_hash": hash_password("TestAdmin#2026"),
-        "name": "Test Admin",
-        "role": "admin",
-        "is_active": True,
-        "invited_by_code": "bootstrap",
-        "created_at": now,
-        "updated_at": now,
+        "email": TEST_EMAIL,
+        "name": "Test User",
+        "role": "user",
+        "password_hash": hash_password(TEST_PASSWORD),
+        "created_at": datetime.now(timezone.utc),
     })
-
     return mock_db
 
 
 @pytest_asyncio.fixture()
 async def client(seeded_db):
-    """
-    httpx AsyncClient wired to the FastAPI app.
-    Bypasses lifespan (we already seeded the DB).
-    """
+    """httpx AsyncClient wired to the FastAPI app (lifespan bypassed)."""
     from app.main import app
 
-    transport = ASGITransport(app=app)
-    async with AsyncClient(
-        transport=transport,
-        base_url="http://test",
-    ) as ac:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
 
 
 @pytest_asyncio.fixture()
-async def authed_client(client):
-    """Client already logged in as admin."""
-    resp = await client.post("/api/auth/login", json={
-        "email": "admin@testanalyst.com",
-        "password": "TestAdmin#2026",
-    })
-    assert resp.status_code == 200
-    # httpx carries cookies forward automatically
-    return client
-
-
-@pytest_asyncio.fixture()
-async def user_client(client, seeded_db):
-    """Client registered and logged in as a regular user."""
-    resp = await client.post("/api/auth/register", json={
-        "email": "user@testanalyst.com",
-        "password": "UserPass#2026",
-        "name": "Test User",
-        "invitation_code": "TEST-INVITE-CODE",
-    })
-    assert resp.status_code == 200
+async def user_client(client):
+    """Client logged in as the seeded user; httpx keeps the session cookie."""
+    resp = await client.post("/api/auth/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD})
+    assert resp.status_code == 200, resp.text
     return client

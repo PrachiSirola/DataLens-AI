@@ -170,16 +170,16 @@ def _rebuild_fts(con: duckdb.DuckDBPyConnection):
 async def _get_embedding(text: str) -> list[float] | None:
     """Get embedding vector from Ollama for a single text.
 
-    Uses a short timeout (5 s) so the query path fails fast when the
-    embedding model isn't loaded instead of blocking the laptop.
+    Timeout is 45 s to survive a cold model load; later calls are fast.
     """
     url = f"{settings.ollama_base_url}/api/embed"
     payload = {
         "model": settings.ollama_embed_model,
         "input": text,
+        "keep_alive": "30m",  # a cold load takes ~30 s; keep it warm after the first call
     }
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()
