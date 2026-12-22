@@ -39,7 +39,7 @@ async def upload_file(
     return DatasetPublic(**dataset)
 
 
-@router.get("/", response_model=DatasetListResponse)
+@router.get("", response_model=DatasetListResponse)
 async def list_datasets(user: dict = Depends(get_current_user)):
     """List all datasets belonging to the authenticated user."""
     datasets = await list_user_datasets(user["id"])

@@ -1,12 +1,46 @@
-"""Email service for sending OTP verification emails via Gmail SMTP."""
+"""Email service for OTP and password-reset emails (Brevo HTTPS API or SMTP)."""
 
+import asyncio
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+import httpx
 from app.config import settings
 import logging
 
 logger = logging.getLogger(__name__)
+
+SEND_TIMEOUT_SECONDS = 15
+
+
+def _send_smtp(msg: MIMEMultipart) -> None:
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=SEND_TIMEOUT_SECONDS) as server:
+        server.ehlo()
+        server.starttls()
+        server.ehlo()
+        server.login(settings.smtp_email, settings.smtp_password)
+        server.send_message(msg)
+
+
+async def _deliver(msg: MIMEMultipart, to: str, html: str) -> None:
+    """Send via Brevo when configured, else SMTP. Raises on failure."""
+    if not settings.brevo_api_key:
+        # smtplib blocks, so run it off the event loop or every request stalls.
+        await asyncio.to_thread(_send_smtp, msg)
+        return
+    async with httpx.AsyncClient(timeout=SEND_TIMEOUT_SECONDS) as client:
+        resp = await client.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={"api-key": settings.brevo_api_key},
+            json={
+                "sender": {"name": "DataLens AI", "email": settings.smtp_email},
+                "to": [{"email": to}],
+                "subject": msg["Subject"],
+                "htmlContent": html,
+            },
+        )
+    if resp.is_error:
+        raise RuntimeError(f"Brevo returned {resp.status_code}: {resp.text}")
 
 
 def _build_otp_html(otp: str, name: str) -> str:
@@ -42,7 +76,7 @@ def _build_otp_html(otp: str, name: str) -> str:
 
 
 async def send_otp_email(email: str, otp: str, name: str) -> bool:
-    """Send OTP verification email via Gmail SMTP.
+    """Send OTP verification email.
 
     Returns True on success, False on failure.
     """
@@ -59,14 +93,10 @@ async def send_otp_email(email: str, otp: str, name: str) -> bool:
             f"If you didn't request this code, you can safely ignore this email."
         )
         msg.attach(MIMEText(plain_text, "plain"))
-        msg.attach(MIMEText(_build_otp_html(otp, name), "html"))
+        html = _build_otp_html(otp, name)
+        msg.attach(MIMEText(html, "html"))
 
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(settings.smtp_email, settings.smtp_password)
-            server.send_message(msg)
+        await _deliver(msg, email, html)
 
         logger.info(f"OTP email sent to {email}")
         return True
@@ -106,12 +136,7 @@ async def send_reset_email(email: str, link: str, name: str) -> bool:
         msg.attach(MIMEText(plain_text, "plain"))
         msg.attach(MIMEText(html, "html"))
 
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(settings.smtp_email, settings.smtp_password)
-            server.send_message(msg)
+        await _deliver(msg, email, html)
 
         logger.info(f"Reset email sent to {email}")
         return True

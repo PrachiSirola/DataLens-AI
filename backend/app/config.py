@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     smtp_email: str = ""
     smtp_password: str = ""
 
+    # Brevo HTTPS email API; used instead of SMTP when set (sender is smtp_email)
+    brevo_api_key: str = ""
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

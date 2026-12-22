@@ -147,6 +147,8 @@ SMTP_PASSWORD=your_app_password
 FRONTEND_URL=http://localhost:5173
 ```
 
+**Render free tier:** outbound SMTP is blocked. Set `BREVO_API_KEY` (Brevo HTTPS API) and make `SMTP_EMAIL` a verified sender in Brevo.
+
 **Gmail App Password:** enable 2-Step Verification on the Google account, open https://myaccount.google.com/apppasswords, create an app password for "Mail", and paste the 16 characters (no spaces) into `SMTP_PASSWORD`. Without SMTP, sign-up and password reset cannot deliver their emails (failures are only logged on the server).
 
 ### Start the backend
