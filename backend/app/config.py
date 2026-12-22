@@ -1,5 +1,6 @@
 """Application configuration loaded from environment variables."""
 
+import httpx
 from pydantic_settings import BaseSettings
 from pathlib import Path
 from typing import Optional
@@ -27,6 +28,7 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "datalens-sql"
     ollama_embed_model: str = "nomic-embed-text"
+    ollama_api_key: str = ""  # bearer token for a remote Ollama behind an authenticating proxy
 
     # SMTP (Gmail)
     smtp_host: str = "smtp.gmail.com"
@@ -44,6 +46,14 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    def ollama_client_options(self, timeout: float) -> dict:
+        """httpx.AsyncClient options for Ollama. Connecting fails fast so an offline host falls back quickly."""
+        key = self.ollama_api_key.strip()
+        return {
+            "timeout": httpx.Timeout(timeout, connect=10.0),
+            "headers": {"Authorization": f"Bearer {key}"} if key else {},
+        }
 
     @property
     def data_path(self) -> Path:

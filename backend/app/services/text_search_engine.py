@@ -179,7 +179,7 @@ async def _get_embedding(text: str) -> list[float] | None:
         "keep_alive": "30m",  # a cold load takes ~30 s; keep it warm after the first call
     }
     try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
+        async with httpx.AsyncClient(**settings.ollama_client_options(45.0)) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -207,7 +207,7 @@ async def get_embeddings_batch(texts: list[str]) -> list[list[float] | None]:
         "input": texts,  # Ollama accepts list of strings
     }
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(**settings.ollama_client_options(120.0)) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()

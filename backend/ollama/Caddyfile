@@ -1,0 +1,31 @@
+# Authenticating proxy in front of a local Ollama, published by Tailscale Funnel.
+# Funnel and Ollama do not check callers, so this is the only access control.
+# OLLAMA_PROXY_TOKEN comes from /etc/caddy/ollama-proxy.env (see SETUP.md).
+{
+	admin off
+	auto_https off
+}
+
+http://:11435 {
+	bind 127.0.0.1
+
+	@noauth not header Authorization "Bearer {env.OLLAMA_PROXY_TOKEN}"
+	@allowed {
+		method POST
+		path /api/chat /api/embed
+	}
+
+	# route keeps this order: authentication first
+	route {
+		respond @noauth 401
+		request_body {
+			max_size 5MB
+		}
+		reverse_proxy @allowed 127.0.0.1:11434 {
+			# Ollama rejects unfamiliar Host names; it does not need the token
+			header_up Host 127.0.0.1:11434
+			header_up -Authorization
+		}
+		respond 404
+	}
+}

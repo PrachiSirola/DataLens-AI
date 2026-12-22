@@ -243,7 +243,7 @@ async def _call_ollama_for_answer(messages: list[dict]) -> str:
         "options": {"temperature": 0.3},
     }
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(**settings.ollama_client_options(120.0)) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()

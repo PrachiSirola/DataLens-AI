@@ -245,6 +245,39 @@ OLLAMA_MODEL=qwen2.5-coder:1.5b
 
 Restart the backend after changing `.env`.
 
+### Remote Ollama (hosted backend, models on your own machine)
+
+Tailscale Funnel gives the machine a stable public HTTPS URL. Funnel does not check callers, so Caddy sits in between and requires a token:
+
+`backend → https://<machine>.<tailnet>.ts.net → Caddy 127.0.0.1:11435 → Ollama 127.0.0.1:11434`
+
+Never point Funnel at port 11434 directly: anyone could then use or delete your models.
+
+```bash
+# Caddy, with the token in a root-only file
+sudo apt install caddy
+echo "OLLAMA_PROXY_TOKEN=$(openssl rand -hex 32)" | sudo install -m 600 /dev/stdin /etc/caddy/ollama-proxy.env
+sudo cp backend/ollama/Caddyfile /etc/caddy/Caddyfile
+sudo mkdir -p /etc/systemd/system/caddy.service.d
+printf '[Service]\nEnvironmentFile=/etc/caddy/ollama-proxy.env\n' | sudo tee /etc/systemd/system/caddy.service.d/ollama-proxy.conf
+sudo systemctl daemon-reload
+sudo systemctl enable caddy
+sudo systemctl restart caddy     # use restart, not reload, after config changes
+
+# Tailscale (https://tailscale.com/download/linux), then publish Caddy
+sudo tailscale up --hostname=<neutral-name>
+sudo tailscale funnel --bg 11435
+```
+
+In the Tailscale admin console, disable key expiry for the machine, or the link stops after 180 days. Then set these on the backend host:
+
+```env
+OLLAMA_BASE_URL=https://<machine>.<tailnet>.ts.net
+OLLAMA_API_KEY=<the token>
+```
+
+The machine must be on, awake and online; otherwise the offline SQL generator answers. To close public access, run `sudo tailscale funnel reset`.
+
 ---
 
 ## Running tests
