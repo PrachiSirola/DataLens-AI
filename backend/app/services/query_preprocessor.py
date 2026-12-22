@@ -45,6 +45,8 @@ SPELL_CORRECTIONS: dict[str, str] = {
     "absense": "absence",
     "absance": "absence",
     "absentee": "absent",
+    "absentees": "absent",
+    "absences": "absent",
     "employe": "employee",
     "employes": "employees",
     "employess": "employees",
@@ -287,7 +289,7 @@ class QueryPreprocessor:
         corrections.extend(spell_fixes)
 
         # Step 4: Abbreviation expansion (word-level)
-        text, abbr_fixes = self._expand_abbreviations(text)
+        text, abbr_fixes = self._expand_abbreviations(text, self._value_index)
         corrections.extend(abbr_fixes)
 
         # Step 5: Fuzzy column-name matching
@@ -371,8 +373,8 @@ class QueryPreprocessor:
     # ── Step 4: Abbreviation expansion ────────────────────────────
 
     @staticmethod
-    def _expand_abbreviations(text: str) -> tuple[str, list[str]]:
-        """Expand common abbreviations."""
+    def _expand_abbreviations(text: str, keep=()) -> tuple[str, list[str]]:
+        """Expand common abbreviations, except words in keep (e.g. the department "HR")."""
         words = text.split()
         fixes = []
         result = []
@@ -381,7 +383,7 @@ class QueryPreprocessor:
             suffix = word[len(stripped):]
             lower = stripped.lower()
 
-            if lower in ABBREVIATIONS:
+            if lower in ABBREVIATIONS and lower not in keep:
                 expanded = ABBREVIATIONS[lower]
                 fixes.append(f"{stripped}→{expanded}")
                 result.append(expanded + suffix)

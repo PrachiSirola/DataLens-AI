@@ -20,9 +20,10 @@ from datetime import datetime, timezone
 import httpx
 
 from app.config import settings
-from app.services.duckdb_engine import get_table_schema, execute_query, get_column_values, detect_shared_columns, select_relevant_tables
+from app.services.duckdb_engine import get_table_schema, execute_query, get_column_values, detect_shared_columns
 from app.services.query_preprocessor import preprocess_query
 from app.services.query_router import build_status_enrichment
+from app.services.table_router import content_terms, matches_any, route_tables, stem, synonyms, tokens
 from app.services.example_bank import similar_examples, format_examples
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,9 @@ RULES:
 12. For date filtering, use DuckDB's CAST or direct date literals: WHERE "date_col" BETWEEN '2024-01-01' AND '2024-01-31'. When the user says "today", "yesterday", "this week", "last month", etc., use the resolved dates provided in DATE CONTEXT below.
 13. Study the SCHEMA section carefully — column names and sample data tell you what the dataset is about. Map the user's question to the actual columns and values, even if the domain is unfamiliar.
 14. DATE-LIKE TEXT COLUMNS: Some VARCHAR columns store date strings (marked ⚠ DATE-LIKE in the schema). When comparing these with CURRENT_DATE(), date literals, or date functions, ALWAYS wrap them with TRY_CAST("column" AS DATE). TRY_CAST safely returns NULL for empty or invalid values instead of throwing an error. Add a NOT NULL check to exclude unparseable rows: WHERE TRY_CAST("col" AS DATE) < '2024-12-01' AND TRY_CAST("col" AS DATE) IS NOT NULL.
+15. COUNTING ENTITIES: "total/how many employees, customers, ..." means distinct entities. When the entity can repeat across rows (e.g. one attendance row per day), use COUNT(DISTINCT "<id_col>"), not COUNT(*).
+16. "total <status>" (e.g. total absent, total delivered) means the number of rows with that status: COUNT(*) with a WHERE filter on the column containing that value.
+17. Never answer from a table unrelated to the question. If no listed table contains the requested information, use CANNOT_ANSWER.
 
 FEW-SHOT EXAMPLES — these show SQL PATTERNS only. NEVER copy table names from examples.
 ALWAYS replace table/column names with the EXACT names from the SCHEMA section below.
@@ -145,13 +149,17 @@ async def ask_question(
     All numerical computation is done by DuckDB; the LLM only translates
     natural language to SQL and summarises the deterministic output.
     """
-    # 1. Smart table selection — avoid overwhelming the 7B model
-    #    When many tables exist, pick only the ones relevant to the question.
-    relevant_tables = table_names
-    if table_names and len(table_names) > 3:
-        relevant_tables = select_relevant_tables(user_id, question, table_names, max_tables=3)
-        if relevant_tables != table_names:
-            logger.info(f"Table selection: {len(table_names)} tables → {len(relevant_tables)}: {relevant_tables}")
+    # 1. Pick the dataset(s) the question is about; ask when that is unclear
+    route = route_tables(user_id, question, table_names)
+    if route.ambiguous:
+        result = _empty(
+            "I'm not sure which dataset you mean. Pick one below, or mention its name in your question.",
+            question, None,
+        )
+        result["ambiguous_tables"] = route.ambiguous
+        return result
+    relevant_tables = route.tables or table_names
+    logger.info(f"Table selection: {table_names} → {relevant_tables}")
 
     # 1a. Schema context (only relevant tables)
     schema = get_table_schema(user_id, relevant_tables)
@@ -193,7 +201,7 @@ async def ask_question(
     learned = format_examples(
         await similar_examples(user_id, cleaned_question, _extract_table_names(schema))
     )
-    sql = await _generate_sql(effective_question, schema, conversation_history, cross_hints, date_ctx, status_hint + learned)
+    sql = await _generate_sql(effective_question, schema, conversation_history, cross_hints, date_ctx, status_hint + learned, value_hints=value_hints)
     if sql.startswith("-- CANNOT_ANSWER"):
         reason = sql.replace("-- CANNOT_ANSWER:", "").strip()
         return _empty(f"I couldn't answer that with the available data. {reason}", question, sql)
@@ -229,11 +237,9 @@ async def ask_question(
 def _extract_column_names(schema: str) -> list[str]:
     """Pull column names from the schema string.
 
-    Handles multi-word type names like TIMESTAMP WITH TIME ZONE
-    and column names with underscores/numbers.
+    Matches the '  - "column_name" (TYPE)' lines written by get_table_schema.
     """
-    # Match: column_name (ANY TYPE DESCRIPTION)
-    return re.findall(r"(\w+)\s+\([^)]+\)", schema)
+    return re.findall(r'^  - "([^"]+)" \(', schema, re.MULTILINE)
 
 
 def _build_date_context(date_ctx: dict | None) -> str:
@@ -293,6 +299,7 @@ async def _generate_sql(
     cross_table_hints: str = "",
     date_context: dict | None = None,
     status_semantics: str = "",
+    value_hints: list[dict] | None = None,
 ) -> str:
     """Ask Ollama to produce a SQL query. Falls back to pattern matching."""
     prompt = SQL_SYSTEM_PROMPT.format(
@@ -312,7 +319,7 @@ async def _generate_sql(
 
     response = await _call_ollama(messages, temperature=0.0)
     sql = _extract_sql(response)
-    return sql if sql else _fallback_sql(question, schema, date_context=date_context)
+    return sql if sql else _fallback_sql(question, schema, date_context=date_context, value_hints=value_hints)
 
 
 async def _fix_sql(original: str, error: str, schema: str, question: str, cross_table_hints: str = "", date_context: dict | None = None, status_semantics: str = "") -> str | None:
@@ -364,7 +371,7 @@ async def _format_answer(
 async def _call_ollama(messages: list[dict], temperature: float = 0.0) -> str:
     """
     POST to the local Ollama chat endpoint.
-    Returns raw text; on any failure falls back gracefully.
+    Returns raw text, or "" on any failure so the caller can fall back.
     """
     url = f"{settings.ollama_base_url}/api/chat"
     payload = {
@@ -381,7 +388,7 @@ async def _call_ollama(messages: list[dict], temperature: float = 0.0) -> str:
             return data.get("message", {}).get("content", "")
     except Exception as e:
         logger.warning(f"Ollama call failed ({e}); using fallback")
-        return _fallback_from_messages(messages)
+        return ""
 
 
 # ── Validation & helpers ────────────────────────────────────────────
@@ -447,20 +454,19 @@ async def _execute_with_retry(user_id, sql, schema, question, cross_table_hints=
 
         # Attempt 2: If multiple tables, retry with single most-relevant table
         if table_names and len(table_names) > 1:
-            focused = select_relevant_tables(user_id, question, table_names, max_tables=1)
-            if focused and focused != table_names:
-                logger.info(f"Retrying with focused schema: {focused}")
-                focused_schema = get_table_schema(user_id, focused)
-                focused_sql = await _generate_sql(
-                    question, focused_schema, None, "", date_context, status_semantics,
-                )
-                if focused_sql and not focused_sql.startswith("-- CANNOT"):
-                    focused_sql = _sanitise_sql(focused_sql)
-                    try:
-                        rows, total = execute_query(user_id, focused_sql)
-                        return rows, total, focused_sql
-                    except ValueError as e3:
-                        logger.warning(f"Focused retry also failed: {str(e3)[:120]}")
+            focused = table_names[:1]  # route_tables puts the best match first
+            logger.info(f"Retrying with focused schema: {focused}")
+            focused_schema = get_table_schema(user_id, focused)
+            focused_sql = await _generate_sql(
+                question, focused_schema, None, "", date_context, status_semantics,
+            )
+            if focused_sql and not focused_sql.startswith("-- CANNOT"):
+                focused_sql = _sanitise_sql(focused_sql)
+                try:
+                    rows, total = execute_query(user_id, focused_sql)
+                    return rows, total, focused_sql
+                except ValueError as e3:
+                    logger.warning(f"Focused retry also failed: {str(e3)[:120]}")
 
         return None, error_str, sql
 
@@ -586,6 +592,10 @@ def _validate_answer(answer: str, rows: list[dict], row_count: int) -> str:
             actual_comma = f"{actual_val:,}"
             actual_int = str(int(actual_val)) if isinstance(actual_val, float) and actual_val == int(actual_val) else None
 
+            # The right value is already stated; other numbers (e.g. "above 5,000") are context
+            if any(n.strip(",.") in (actual_str, actual_comma, actual_int, f"{actual_val:,.2f}") for n in answer_numbers):
+                return answer
+
             # Check each number in the answer against the actual value
             for num_str in answer_numbers:
                 num_clean = num_str.replace(",", "")
@@ -617,7 +627,7 @@ def _build_basic_answer(rows, row_count):
     cols = list(rows[0].keys())
     if row_count == 1 and len(cols) == 1:
         val = rows[0][cols[0]]
-        return {"answer": f"The result is **{val}**.", "chart_config": None}
+        return {"answer": f"{cols[0].replace('_', ' ').capitalize()}: {val}", "chart_config": None}
     return {
         "answer": f"Found {row_count} result{'s' if row_count != 1 else ''} across {len(cols)} column{'s' if len(cols) != 1 else ''}.",
         "chart_config": None,
@@ -626,164 +636,242 @@ def _build_basic_answer(rows, row_count):
 
 # ── Deterministic fallback (no LLM needed) ─────────────────────────
 
-def _fallback_from_messages(messages: list[dict]) -> str:
-    """Route to SQL fallback when called from _call_ollama failure path."""
-    schema = ""
-    for msg in messages:
-        if msg["role"] == "system" and "SCHEMA:" in msg["content"]:
-            schema = msg["content"].split("SCHEMA:")[-1].strip()
-            break
-    user_msg = messages[-1]["content"] if messages else ""
-    if schema:
-        return _fallback_sql(user_msg, schema, date_context=None)
-    # For answer formatting calls, return a simple JSON
-    return '{"answer": "Here are the query results.", "chart_config": null}'
+_ID_WORDS = {"id", "code", "number", "no", "key"}
+_NUMERIC_TYPES = {"INTEGER", "BIGINT", "SMALLINT", "TINYINT", "DOUBLE", "FLOAT", "DECIMAL", "HUGEINT"}
+_FILLER = {"placed", "sold", "made", "received", "recorded", "marked", "registered", "company", "have", "work", "working"}
 
 
-def _inject_date_filter(sql: str, date_cols: list[str], date_context: dict | None) -> str:
-    """
-    Append a WHERE clause for resolved dates onto a fallback SQL query.
-    Works for simple single-table queries produced by ``_fallback_sql()``.
-    """
-    if not date_context or not date_cols or not date_context.get("resolved"):
+def _cannot(reason: str) -> str:
+    return f"-- CANNOT_ANSWER: {reason}"
+
+
+def _add_conditions(sql: str, conditions: list[str]) -> str:
+    """Add WHERE conditions to a single-table query produced by _fallback_select()."""
+    if not conditions or not sql.startswith("SELECT"):
         return sql
-
-    dc = date_cols[0]  # use the first date column
-    resolved = date_context["resolved"][0]  # take the first resolved expression
-    hint = resolved["sql_hint"]  # e.g. "= '2024-09-25'" or "BETWEEN '...' AND '...'"
-
-    # Only inject if there is no WHERE already
-    if " WHERE " in sql.upper():
-        return sql
-
-    # Inject before ORDER BY / GROUP BY / LIMIT
-    for kw in (" ORDER BY ", " GROUP BY ", " LIMIT "):
-        idx = sql.upper().find(kw)
-        if idx != -1:
-            return sql[:idx] + f' WHERE CAST("{dc}" AS DATE) {hint}' + sql[idx:]
-
-    # Append at end
-    return sql + f' WHERE CAST("{dc}" AS DATE) {hint}'
+    clause = " WHERE " + " AND ".join(conditions)
+    positions = [i for kw in (" GROUP BY ", " ORDER BY ", " LIMIT ") if (i := sql.find(kw)) != -1]
+    cut = min(positions, default=len(sql))
+    return sql[:cut] + clause + sql[cut:]
 
 
-def _fallback_sql(question: str, schema: str, date_context: dict | None = None) -> str:
+def _value_conditions(value_hints: list[dict] | None, columns: list[str], known_words: set[str]) -> tuple[list[str], set[str]]:
+    """Turn data values mentioned in the question into filters. Returns (conditions, words used)."""
+    by_column: dict[str, list[str]] = {}
+    used: set[str] = set()
+    for h in value_hints or []:
+        words = content_terms(h["matched_word"])
+        # A word that names a column or the table ("employee") is not a filter
+        if h.get("fuzzy") or h["column"] not in columns or not words or words <= known_words:
+            continue
+        by_column.setdefault(h["column"], []).append(h["value"].lower().replace("'", "''"))
+        used |= words
+    conditions = []
+    for col, values in by_column.items():
+        quoted = ", ".join(f"'{v}'" for v in values)
+        conditions.append(f'LOWER(TRIM("{col}")) IN ({quoted})')
+    return conditions, used
+
+
+def _best_column(terms: set[str], columns: list[str], question_words: set[str]) -> str | None:
+    """Column sharing the most meaningful words with terms; ties go to the fuller match."""
+    best, best_key = None, (0, 0.0)
+    for col in columns:
+        words = tokens(col)
+        hits = sum(1 for t in terms if matches_any(t, words) or synonyms(t) & words)
+        key = (hits, len(words & question_words) / len(words))
+        if hits and key > best_key:
+            best, best_key = col, key
+    return best
+
+
+def _entity_count(terms: set[str], q: str, table: str, columns: list[str]) -> str | None:
+    """COUNT expression for 'how many <entities>', or None if no entity is mentioned."""
+    for term in terms:
+        names = {term} | synonyms(term)
+        owned = [c for c in columns if any(matches_any(n, tokens(c)) for n in names)]
+        for suffixes in (_ID_WORDS, {"name"}):
+            for col in owned:
+                if tokens(col) & suffixes and len(tokens(col) - suffixes) == 1:
+                    return f'COUNT(DISTINCT "{col}")'
+        # Plural of a plain column: "how many departments"
+        for col in owned:
+            if len(tokens(col)) == 1 and re.search(rf"\b{re.escape(col)}(?:e?s)\b", q):
+                return f'COUNT(DISTINCT "{col}")'
+    for term in terms:
+        table_words = [stem(w) for w in table.split("_") if content_terms(w)]
+        if any(matches_any(n, set(table_words)) for n in {term} | synonyms(term)):
+            # "employees.csv" has one row per employee; "employee_attendance" repeats them
+            if matches_any(term, set(table_words[-1:])):
+                return "COUNT(*)"
+            for col in ("id", "name", "full_name"):
+                if col in columns:
+                    return f'COUNT(DISTINCT "{col}")'
+            return "COUNT(*)"
+    return None
+
+
+def _aggregate_sql(q: str, table: str, columns: list[str], num_cols: list[str], filter_words: set[str]) -> str | None:
+    """COUNT/SUM/AVG/MIN/MAX, optionally grouped. None when the question is not an aggregate."""
+    def has(*words):
+        return any(re.search(rf"\b{w}\b", q) for w in words)
+
+    if has("top"):
+        return None
+    if has("how many", "counts?", "number of", "total number"):
+        kind = "COUNT"
+    elif has("average", "avg", "mean"):
+        kind = "AVG"
+    elif has("minimum", "lowest", "smallest"):
+        kind = "MIN"
+    elif has("maximum", "highest", "largest"):
+        kind = "MAX"
+    elif has("sum", "total", "breakdown"):
+        kind = "SUM"
+    else:
+        return None
+
+    question_words = tokens(q)
+    measured = [c for c in num_cols if not tokens(c) & _ID_WORDS]
+
+    # Grouping: "... by department", "... per region", "department wise ..."
+    group_col, group_words = None, set()
+    m = re.search(r"\b(?:by|per|each|every)\s+(?:each\s+)?([a-z_]+(?:\s+[a-z_]+)?)", q) or re.search(r"\b([a-z_]+)[\s-]wise\b", q)
+    if m:
+        group_words = content_terms(m.group(1)) - filter_words
+        group_col = _best_column(group_words, [c for c in columns if c not in measured], tokens(m.group(1)))
+        if group_words and not group_col:
+            return _cannot(f"There is no column matching '{m.group(1)}'.")
+        if not group_words and not filter_words:
+            return _cannot(f"I can't group by '{m.group(1)}' without the AI model.")
+
+    terms = content_terms(q) - group_words - filter_words
+    known = tokens(table) | set().union(*(tokens(c) for c in columns))
+    unknown = [t for t in terms if t not in _FILLER and not matches_any(t, known) and not synonyms(t) & known]
+    if unknown:
+        return _cannot(f"I couldn't find '{', '.join(sorted(unknown))}' in this dataset.")
+
+    named = next((c for c in measured if tokens(c) <= question_words - group_words), None)
+    entity = _entity_count(terms, q, table, columns)
+    metric = named or _best_column(terms, measured, question_words)
+
+    if kind == "COUNT" or (kind == "SUM" and not named and (entity or not metric)):
+        if not entity and terms and kind == "COUNT" and not group_col:
+            # "status count" reads as a breakdown of that column
+            group_col = _best_column(terms, [c for c in columns if c not in measured], question_words)
+        if kind == "SUM" and not entity and not filter_words and not group_col:
+            if len(measured) != 1:
+                options = ", ".join(measured) or "none available"
+                return _cannot(f"Please name the numeric column to total ({options}).")
+            select, alias = f'SUM("{measured[0]}")', f"total_{measured[0]}"
+        else:
+            select, alias = entity or "COUNT(*)", "count" if group_col else "total_count"
+    else:
+        metric = metric or (measured[0] if len(measured) == 1 else None)
+        if not metric:
+            options = ", ".join(measured) or "none available"
+            return _cannot(f"Please name the numeric column to use ({options}).")
+        prefix = {"AVG": "average", "SUM": "total", "MIN": "min", "MAX": "max"}[kind]
+        select = f'ROUND(AVG("{metric}"), 2)' if kind == "AVG" else f'{kind}("{metric}")'
+        alias = metric if metric.startswith(f"{prefix}_") else f"{prefix}_{metric}"
+
+    if group_col:
+        return f'SELECT "{group_col}", {select} AS "{alias}" FROM "{table}" GROUP BY "{group_col}" ORDER BY "{alias}" DESC LIMIT 100'
+    return f'SELECT {select} AS "{alias}" FROM "{table}"'
+
+
+def _fallback_sql(
+    question: str,
+    schema: str,
+    date_context: dict | None = None,
+    value_hints: list[dict] | None = None,
+) -> str:
     """
     Pattern-matching SQL generator — works entirely offline without
-    any LLM. Covers the most common analytical question patterns.
+    any LLM. Covers the most common analytical question patterns, and
+    declines rather than returning a number it cannot stand behind.
     """
-    q = question.lower()
+    q = re.split(r"\n(?:DATE )?HINTS:", question)[0].lower()
 
     tables = re.findall(r'Table "([^"]+)"', schema)
     if not tables:
-        return "-- CANNOT_ANSWER: No tables found in schema"
-
+        return _cannot("No tables found in schema")
+    if len(tables) > 1:
+        return _cannot("Combining several datasets needs the AI model, which is unavailable right now. Ask about one dataset at a time.")
     table = tables[0]
-    # Collect columns and types (handles multi-word types like TIMESTAMP WITH TIME ZONE)
-    col_types = re.findall(r"(\w+)\s+\(([^)]+)\)", schema)
-    num_cols = [c for c, t in col_types if t.split()[0] in ("INTEGER", "BIGINT", "DOUBLE", "FLOAT", "DECIMAL", "HUGEINT")]
-    date_cols = [c for c, t in col_types if t.split()[0] in ("DATE", "TIMESTAMP")]
-    str_cols = [c for c, t in col_types if t == "VARCHAR"]
-    all_cols = [c for c, _ in col_types]
 
-    # Check if the question has any date expressions that need filtering
-    has_date_expr = bool(date_context and date_context.get("resolved"))
+    # Column definitions come before the sample rows (types may be multi-word)
+    definitions = schema.split("Sample data:")[0]
+    col_types = re.findall(r'"?(\w+)"?\s+\(([A-Z][^)]*)\)([^\n,]*)', definitions)
+    columns = [c for c, _, _ in col_types]
+    num_cols = [c for c, t, _ in col_types if t.split("(")[0].split()[0] in _NUMERIC_TYPES]
+    date_cols = [c for c, t, _ in col_types if t.startswith(("DATE", "TIMESTAMP"))]
+    date_like = [c for c, _, note in col_types if "DATE-LIKE" in note]
+    str_cols = [c for c, t, _ in col_types if t == "VARCHAR"]
 
-    # Specific table by name
-    for t in tables:
-        if t.lower().replace("_", " ") in q or t.lower() in q:
-            table = t
-            break
+    known_words = tokens(table) | set().union(*(tokens(c) for c in columns))
+    conditions, filter_words = _value_conditions(value_hints, columns, known_words)
+    if conditions and re.search(r"\b(not|except|excluding|without|non)\b", q):
+        return _cannot("Excluding values needs the AI model, which is unavailable right now.")
+    if re.search(r"\b(?:above|below|over|under|than|exceed(?:s|ing)?|least|most)\s+\d", q):
+        return _cannot("Numeric comparisons need the AI model, which is unavailable right now.")
+    if re.search(r"\b(?:percent|percentage|ratio)\b", q) and not any("percent" in c or "ratio" in c for c in num_cols):
+        return _cannot("Calculating percentages needs the AI model, which is unavailable right now.")
 
-    # Count
-    if any(w in q for w in ["how many", "count", "total number", "number of"]):
-        if str_cols:
-            for sc in str_cols:
-                if sc in q:
-                    sql = f'SELECT "{sc}", COUNT(*) AS count FROM "{table}" GROUP BY "{sc}" ORDER BY count DESC LIMIT 20'
-                    return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
-        sql = f'SELECT COUNT(*) AS total_count FROM "{table}"'
-        return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+    iso_dates = re.findall(r"\b\d{4}-\d{2}-\d{2}\b", q)
+    resolved = date_context.get("resolved") if date_context else None
+    if resolved or iso_dates:
+        if not (date_cols or date_like):
+            return _cannot("This dataset has no date column to filter on.")
+        if resolved:
+            hint = resolved[0]["sql_hint"]  # "= '...'" or "BETWEEN '...' AND '...'"
+        elif len(iso_dates) == 1 and not re.search(r"\b(before|after|since|until|till|from)\b", q):
+            hint = f"= '{iso_dates[0]}'"
+        elif len(iso_dates) == 2:
+            hint = f"BETWEEN '{min(iso_dates)}' AND '{max(iso_dates)}'"
+        else:
+            return _cannot("That date range needs the AI model, which is unavailable right now.")
+        conditions.append(f'TRY_CAST("{(date_cols or date_like)[0]}" AS DATE) {hint}')
 
-    # Average
-    if "average" in q or "avg " in q or "mean " in q:
-        for nc in num_cols:
-            if nc in q:
-                sql = f'SELECT AVG("{nc}") AS average_{nc} FROM "{table}"'
-                return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
-        if num_cols:
-            sql = f'SELECT AVG("{num_cols[0]}") AS average_{num_cols[0]} FROM "{table}"'
-            return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+    else:
+        # Month, weekday or year that was not resolved to dates: ignoring it would give a wrong number
+        period = re.search(
+            r"\b(january|february|march|april|june|july|august|september|october|november|december"
+            r"|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:19|20)\d\d)\b", q,
+        )
+        if period and period.group(1) not in tokens(table):
+            return _cannot(f"Filtering by '{period.group(1)}' needs the AI model, which is unavailable right now.")
 
-    # Sum / total
-    if any(w in q for w in ["sum ", "sum(", "total", "grand total"]):
-        for nc in num_cols:
-            if nc in q:
-                sql = f'SELECT SUM("{nc}") AS total_{nc} FROM "{table}"'
-                return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
-        if num_cols:
-            sql = f'SELECT SUM("{num_cols[0]}") AS total_{num_cols[0]} FROM "{table}"'
-            return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+    sql = _aggregate_sql(q, table, columns, num_cols, filter_words)
+    if sql is None:
+        sql = _fallback_select(q, table, columns, num_cols, date_cols, str_cols)
+    return _add_conditions(sql, conditions)
 
-    # Min / Max
-    if "minimum" in q or "lowest" in q or "smallest" in q:
-        for nc in num_cols:
-            if nc in q:
-                sql = f'SELECT MIN("{nc}") AS min_{nc} FROM "{table}"'
-                return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
-        if num_cols:
-            sql = f'SELECT MIN("{num_cols[0]}") AS min_{num_cols[0]} FROM "{table}"'
-            return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+
+def _fallback_select(q: str, table: str, all_cols: list[str], num_cols: list[str], date_cols: list[str], str_cols: list[str]) -> str:
+    """Row-listing patterns: top N, distinct, show all, first/last, preview."""
     # "top N" pattern (e.g., "show top 5 employees", "top 10 salaries")
     top_match = re.search(r"\btop\s+(\d+)\b", q)
     if top_match or ("top" in q.split() and "top" not in ("stop", "desktop")):
         n = int(top_match.group(1)) if top_match else 10
         n = min(n, 100)
-        # Find column to order by — prefer a mentioned numeric column
-        order_col = None
-        for nc in num_cols:
-            if nc in q:
-                order_col = nc
-                break
-        if not order_col and num_cols:
-            order_col = num_cols[0]
+        measured = [c for c in num_cols if not tokens(c) & _ID_WORDS]
+        order_col = _best_column(content_terms(q), measured, tokens(q)) or next(iter(measured), None)
         if order_col:
-            sql = f'SELECT * FROM "{table}" ORDER BY "{order_col}" DESC LIMIT {n}'
-            return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
-        else:
-            sql = f'SELECT * FROM "{table}" LIMIT {n}'
-            return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
-
-    if "maximum" in q or "highest" in q or "largest" in q:
-        for nc in num_cols:
-            if nc in q:
-                sql = f'SELECT MAX("{nc}") AS max_{nc} FROM "{table}"'
-                return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
-        if num_cols:
-            sql = f'SELECT MAX("{num_cols[0]}") AS max_{num_cols[0]} FROM "{table}"'
-            return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+            return f'SELECT * FROM "{table}" ORDER BY "{order_col}" DESC LIMIT {n}'
+        return f'SELECT * FROM "{table}" LIMIT {n}'
 
     # Unique / distinct
     if "unique" in q or "distinct" in q:
         for sc in str_cols:
             if sc in q:
-                sql = f'SELECT DISTINCT "{sc}" FROM "{table}" ORDER BY "{sc}" LIMIT 100'
-                return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+                return f'SELECT DISTINCT "{sc}" FROM "{table}" ORDER BY "{sc}" LIMIT 100'
         if all_cols:
-            sql = f'SELECT DISTINCT "{all_cols[0]}" FROM "{table}" ORDER BY "{all_cols[0]}" LIMIT 100'
-            return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
-
-    # Group by
-    if "by" in q and ("breakdown" in q or "per" in q or "group" in q or "each" in q):
-        group_col = str_cols[0] if str_cols else all_cols[0] if all_cols else None
-        agg_col = num_cols[0] if num_cols else None
-        if group_col and agg_col:
-            sql = f'SELECT "{group_col}", SUM("{agg_col}") AS total FROM "{table}" GROUP BY "{group_col}" ORDER BY total DESC LIMIT 20'
-            return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+            return f'SELECT DISTINCT "{all_cols[0]}" FROM "{table}" ORDER BY "{all_cols[0]}" LIMIT 100'
 
     # Show all / list / display / describe
     if any(w in q for w in ["show all", "list all", "display all", "all rows", "everything", "all data"]):
-        sql = f'SELECT * FROM "{table}" LIMIT 100'
-        return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+        return f'SELECT * FROM "{table}" LIMIT 100'
     if any(w in q for w in ["columns", "fields", "schema", "structure", "describe"]):
         return f'DESCRIBE "{table}"'
 
@@ -791,15 +879,12 @@ def _fallback_sql(question: str, schema: str, date_context: dict | None = None) 
     if "first" in q or "head" in q:
         m = re.search(r"(\d+)", q)
         n = int(m.group(1)) if m else 10
-        sql = f'SELECT * FROM "{table}" LIMIT {min(n, 100)}'
-        return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+        return f'SELECT * FROM "{table}" LIMIT {min(n, 100)}'
     if "last" in q or "recent" in q:
         order_col = date_cols[0] if date_cols else all_cols[-1] if all_cols else "rowid"
         m = re.search(r"(\d+)", q)
         n = int(m.group(1)) if m else 10
-        sql = f'SELECT * FROM "{table}" ORDER BY "{order_col}" DESC LIMIT {min(n, 100)}'
-        return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+        return f'SELECT * FROM "{table}" ORDER BY "{order_col}" DESC LIMIT {min(n, 100)}'
 
     # Default: preview (with date filter if dates were mentioned)
-    sql = f'SELECT * FROM "{table}" LIMIT 20'
-    return _inject_date_filter(sql, date_cols, date_context) if has_date_expr else sql
+    return f'SELECT * FROM "{table}" LIMIT 20'

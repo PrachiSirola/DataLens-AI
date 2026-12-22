@@ -29,9 +29,20 @@ export default function DatasetList({ datasets, onDelete, onPreview, deletingId 
 
             {/* Info */}
             <div className="flex-1 min-w-0">
-              <p className="text-sm text-slate-700 font-medium truncate">
-                {ds.filename || ds.name}
+              <p
+                className="text-sm text-slate-700 font-medium truncate"
+                title={ds.original_filename}
+              >
+                {ds.original_filename}
               </p>
+              {ds.sheet_names?.length > 0 && (
+                <p
+                  className="text-[10px] text-slate-500 truncate"
+                  title={ds.sheet_names.join(", ")}
+                >
+                  {ds.sheet_names.length > 1 ? "Sheets" : "Sheet"}: {ds.sheet_names.join(", ")}
+                </p>
+              )}
               <p className="text-[10px] text-slate-400">
                 {ds.row_count ?? ds.rows ?? "—"} rows · {ds.column_count ?? ds.columns ?? "—"} cols
               </p>

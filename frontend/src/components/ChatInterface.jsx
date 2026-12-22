@@ -37,11 +37,11 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
   }, [messages]);
 
   /* ---- Send message ---- */
-  const sendMessage = async (text) => {
+  const sendMessage = async (text, dataset) => {
     const trimmed = (text ?? input).trim();
     if (!trimmed || loading) return;
 
-    const userMsg = { role: "user", content: trimmed };
+    const userMsg = { role: "user", content: dataset ? `${trimmed} (${dataset.label})` : trimmed };
     setMessages((prev) => [...prev, userMsg]);
     setInput("");
     setLoading(true);
@@ -51,7 +51,10 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ question: trimmed }),
+        body: JSON.stringify({
+          question: trimmed,
+          dataset_ids: dataset ? [dataset.id] : null,
+        }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
@@ -69,6 +72,7 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
         data: hasRows ? data.data : null,
         columns: hasRows ? Object.keys(data.data[0]) : null,
         chart: data.chart_config && data.chart_config.type !== "none" ? data.chart_config : null,
+        datasetOptions: data.dataset_options,
         exportable: hasRows && !!data.sql_generated,
       };
       setMessages((prev) => [...prev, botMsg]);
@@ -208,6 +212,8 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
             message={msg}
             index={i}
             onExportCSV={exportCSV}
+            onPickDataset={sendMessage}
+            loading={loading}
           />
         ))}
 
@@ -313,7 +319,7 @@ function InputBar({
   );
 }
 
-function ChatMessage({ message, index, onExportCSV }) {
+function ChatMessage({ message, index, onExportCSV, onPickDataset, loading }) {
   const isUser = message.role === "user";
   const [sqlOpen, setSqlOpen] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -348,6 +354,22 @@ function ChatMessage({ message, index, onExportCSV }) {
         <p className="text-sm whitespace-pre-wrap leading-relaxed">
           {message.content}
         </p>
+
+        {/* Ambiguous question: choose a dataset */}
+        {message.datasetOptions?.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {message.datasetOptions.map((option) => (
+              <button
+                key={option.id}
+                onClick={() => onPickDataset(message.question, option)}
+                disabled={loading}
+                className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-medium hover:bg-emerald-100 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* SQL collapsible */}
         {message.sql && (

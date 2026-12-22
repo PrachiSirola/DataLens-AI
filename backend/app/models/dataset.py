@@ -14,6 +14,7 @@ class DatasetPublic(BaseModel):
     column_count: int | None = None
     columns: list[str] = []
     table_name: str  # DuckDB table name
+    sheet_names: list[str] | None = None  # Excel only: sheets that contained data
     content_type: str = "tabular"  # tabular, knowledge, mixed
     chunk_count: int | None = None  # number of text chunks (knowledge/mixed)
     status: str  # processing, ready, error
@@ -44,6 +45,7 @@ class QueryResponse(BaseModel):
     row_count: int | None = None
     preprocessed: str | None = None  # cleaned query (shown only if different from original)
     query_type: str | None = None  # sql, knowledge, hybrid
+    dataset_options: list[dict] | None = None  # ambiguous question: [{"id", "label"}] to choose from
     sources: list[dict] | None = None  # page references for knowledge answers
 
 

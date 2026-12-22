@@ -17,6 +17,7 @@ from app.services.dataset_service import (
     get_user_table_names,
     get_user_dataset_ids,
     has_knowledge_datasets,
+    list_user_datasets,
 )
 from app.services.duckdb_engine import execute_query, get_all_column_names
 from app.services.ai_query_engine import ask_question
@@ -79,6 +80,21 @@ async def _handle_sql(user_id: str, question: str, table_names: list[str]) -> Qu
         table_names=table_names,
         conversation_history=None,
     )
+    return await _sql_response(user_id, result)
+
+
+async def _sql_response(user_id: str, result: dict) -> QueryResponse:
+    """Build the response, offering dataset choices when the question was ambiguous."""
+    tables = result.pop("ambiguous_tables", None)
+    if tables:
+        labels = {
+            d["table_name"]: {
+                "id": d["id"],
+                "label": " · ".join([d["original_filename"], *(d["sheet_names"] or [])]),
+            }
+            for d in await list_user_datasets(user_id) if d["status"] == "ready"
+        }
+        result["dataset_options"] = [labels[t] for t in tables if t in labels]
     return QueryResponse(**result)
 
 
@@ -143,7 +159,7 @@ async def _handle_hybrid(
         )
 
     # Neither worked — return whatever SQL gave us
-    return QueryResponse(**sql_result)
+    return await _sql_response(user_id, sql_result)
 
 
 @router.get("/tables")

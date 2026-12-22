@@ -113,6 +113,7 @@ async def upload_dataset(
                 "row_count": dataset_doc.get("row_count"),
                 "column_count": dataset_doc.get("column_count"),
                 "columns": dataset_doc.get("columns", []),
+                "sheet_names": dataset_doc.get("sheet_names"),
                 "content_type": dataset_doc.get("content_type", "tabular"),
                 "chunk_count": dataset_doc.get("chunk_count"),
                 "status": "ready",
@@ -164,6 +165,7 @@ async def _process_tabular(
         "row_count": row_count,
         "column_count": col_count,
         "columns": columns,
+        "sheet_names": df.attrs.get("sheet_names"),
         "content_type": "tabular",
     })
 
@@ -327,6 +329,7 @@ def _serialize(doc: dict) -> dict:
         "column_count": doc.get("column_count"),
         "columns": doc.get("columns", []),
         "table_name": doc.get("table_name", ""),
+        "sheet_names": doc.get("sheet_names"),
         "content_type": doc.get("content_type", "tabular"),
         "chunk_count": doc.get("chunk_count"),
         "status": doc.get("status", "processing"),

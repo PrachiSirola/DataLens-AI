@@ -1061,6 +1061,7 @@ def process_excel(file_bytes: bytes, filename: str) -> pd.DataFrame:
                 raise FileProcessingError(f"Cannot read Excel file '{filename}': {e2}")
 
         frames = []
+        used_sheets = []
         for sheet_name, df in all_sheets.items():
             if df.empty:
                 continue
@@ -1070,6 +1071,7 @@ def process_excel(file_bytes: bytes, filename: str) -> pd.DataFrame:
             df.dropna(how="all", inplace=True)
             if not df.empty:
                 frames.append(df)
+                used_sheets.append(str(sheet_name))
 
         if not frames:
             raise FileProcessingError(f"Excel file {filename} has no data.")
@@ -1081,6 +1083,7 @@ def process_excel(file_bytes: bytes, filename: str) -> pd.DataFrame:
             f"Excel processed: {filename} — {len(combined)} rows, "
             f"{len(combined.columns)} columns from {len(frames)} sheet(s)"
         )
+        combined.attrs["sheet_names"] = used_sheets
         return combined
 
     except FileProcessingError:

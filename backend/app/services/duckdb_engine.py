@@ -176,7 +176,8 @@ def get_table_schema(user_id: str, table_names: list[str] | None = None) -> str:
     try:
         all_tables = [t[0] for t in con.execute("SHOW TABLES").fetchall()]
         if table_names:
-            all_tables = [t for t in all_tables if t in table_names]
+            # Keep the caller's order: most relevant table first
+            all_tables = [t for t in table_names if t in all_tables]
 
         if not all_tables:
             return "No tables available."
@@ -338,84 +339,6 @@ def get_column_values(
                 except duckdb.Error:
                     continue
         return result
-    finally:
-        con.close()
-
-
-def select_relevant_tables(
-    user_id: str,
-    question: str,
-    table_names: list[str] | None = None,
-    max_tables: int = 3,
-) -> list[str]:
-    """
-    Pick the table(s) most relevant to a user question.
-
-    Scoring:
-      - Table name words overlap with question → +3 per word
-      - Column name words overlap with question → +1 per column
-      - If no overlap at all, return all tables (LLM decides)
-      - If ≤ max_tables exist, return all (no filtering needed)
-
-    Returns a list of table names, sorted by relevance score descending.
-    """
-    db_path = _user_db_path(user_id)
-    if not db_path.exists():
-        return table_names or []
-
-    con = duckdb.connect(str(db_path), read_only=True)
-    try:
-        all_tables = [t[0] for t in con.execute("SHOW TABLES").fetchall()]
-        if table_names:
-            all_tables = [t for t in all_tables if t in table_names]
-
-        if len(all_tables) <= max_tables:
-            return all_tables
-
-        q_words = set(re.findall(r"[a-z]{2,}", question.lower()))
-        # Remove very common words that would match anything
-        stopwords = {
-            "the", "is", "in", "of", "to", "and", "for", "how", "many",
-            "what", "show", "me", "all", "from", "with", "are", "was",
-            "were", "been", "being", "have", "has", "had", "do", "does",
-            "did", "will", "would", "could", "should", "can", "may",
-            "this", "that", "these", "those", "each", "per", "by",
-            "get", "give", "list", "display", "tell", "find",
-        }
-        q_words -= stopwords
-
-        scores: dict[str, int] = {}
-        for table_name in all_tables:
-            score = 0
-            # Table name matching (strong signal)
-            t_words = set(table_name.lower().replace("_", " ").split())
-            t_words -= stopwords
-            for tw in t_words:
-                if tw in q_words or any(tw in qw or qw in tw for qw in q_words):
-                    score += 3
-
-            # Column name matching
-            try:
-                cols = con.execute(f'DESCRIBE "{table_name}"').fetchall()
-                for col_name, *_ in cols:
-                    c_words = set(col_name.lower().replace("_", " ").split())
-                    c_words -= stopwords
-                    if c_words & q_words:
-                        score += 1
-            except duckdb.Error:
-                pass
-
-            scores[table_name] = score
-
-        # If no table scored anything, return all (let LLM figure it out)
-        if max(scores.values()) == 0:
-            return all_tables
-
-        # Return top max_tables by score, include any with score > 0
-        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-        selected = [t for t, s in ranked[:max_tables] if s > 0]
-        return selected if selected else all_tables
-
     finally:
         con.close()
 
