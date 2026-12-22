@@ -1,5 +1,7 @@
 """Remote Ollama: every call carries the token, and failures still fall back."""
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -48,3 +50,25 @@ async def test_failure_uses_offline_sql(monkeypatch, failure):
     sql = await ai_query_engine._generate_sql("total employees", schema)
     assert sql == 'SELECT COUNT(DISTINCT "employee_id") AS "total_count" FROM "staff"'
     assert await text_search_engine._get_embedding("x") is None
+
+
+async def test_slow_inference_is_not_cut_by_the_connect_timeout(monkeypatch):
+    """The short limit covers connecting only: a cold model may take longer to answer."""
+    async def handler(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        await asyncio.sleep(1)
+        body = b'{"message": {"content": "SELECT 1"}}'
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    monkeypatch.setattr(settings, "ollama_base_url", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
+    options = settings.ollama_client_options(120.0)
+    monkeypatch.setattr(
+        type(settings), "ollama_client_options",
+        lambda self, timeout: {**options, "timeout": httpx.Timeout(timeout, connect=0.5)},
+    )
+    async with server:
+        assert await ai_query_engine._call_ollama(MESSAGES) == "SELECT 1"
+    assert options["timeout"].read == 120.0

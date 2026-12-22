@@ -508,7 +508,7 @@ def _is_likely_header(row: list[str]) -> bool:
 
         # Regional date (DD-MM-YYYY or MM/DD/YYYY)
         if re.search(r"\d{1,2}[-/]\d{1,2}[-/]\d{2,4}", cell_clean):
-            data_signals += 1
+            data_signals += 2
 
         # Day name
         if cell_words & DAY_NAMES:
@@ -518,9 +518,9 @@ def _is_likely_header(row: list[str]) -> bool:
         if cell_words & MONTH_NAMES and re.search(r"\d", cell_clean):
             data_signals += 1
 
-        # Purely numeric
+        # Purely numeric — column names almost never are
         if re.match(r"^[\d,.]+$", cell_clean):
-            data_signals += 1
+            data_signals += 1.5
 
         # Timezone strings (GMT, UTC, +0400, IST, …)
         if re.search(r"\bGMT\b|\bUTC\b|\bIST\b|[+-]\d{4}", cell_clean):
@@ -541,7 +541,7 @@ def _is_likely_header(row: list[str]) -> bool:
             data_signals += 1
 
         # ── Header-like signals ──────────────────────────────────
-        if cell_words & HEADER_WORDS:
+        if cell_words & HEADER_WORDS and len(cell_clean) <= 40:
             header_signals += 1
 
         # Short and purely alphabetic (like "Status", "Name")

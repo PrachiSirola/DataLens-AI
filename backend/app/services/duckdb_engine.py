@@ -449,6 +449,8 @@ def execute_query(user_id: str, sql: str) -> tuple[list[dict], int]:
 
     con = duckdb.connect(str(db_path), read_only=True)
     try:
+        # Without this, read_text()/read_csv() would expose server files and environment secrets
+        con.execute("SET enable_external_access = false")
         result = con.execute(sql).fetchdf()
         rows = result.head(500).to_dict(orient="records")
         # Convert any non-serializable types to JSON-safe values

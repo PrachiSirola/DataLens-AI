@@ -163,9 +163,9 @@ def chunk_pages(
                 ))
                 chunk_idx += 1
 
-            start = end - overlap
-            if start >= len(text):
+            if end >= len(text):
                 break
+            start = end - overlap
 
     return chunks
 

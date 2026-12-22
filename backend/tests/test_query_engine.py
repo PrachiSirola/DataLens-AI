@@ -42,8 +42,7 @@ class TestFallbackSQL:
 
     def test_max_query(self):
         sql = _fallback_sql("highest revenue", SAMPLE_SCHEMA)
-        assert "ORDER BY" in sql.upper()
-        assert "DESC" in sql.upper()
+        assert 'MAX("revenue")' in sql
 
     def test_distinct_query(self):
         sql = _fallback_sql("unique regions", SAMPLE_SCHEMA)

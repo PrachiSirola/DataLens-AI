@@ -7,8 +7,8 @@ from app.services.query_router import (
     build_status_enrichment,
     format_passages_for_llm,
     build_knowledge_prompt,
-    _find_status_columns,
-    _group_values_by_semantics,
+    _find_categorical_columns,
+    MAX_CATEGORICAL_CARDINALITY,
 )
 
 
@@ -56,61 +56,37 @@ class TestDetermineQueryType:
 # ── build_status_enrichment tests ────────────────────────────────────
 
 class TestBuildStatusEnrichment:
-    def test_no_status_columns(self):
-        """No status-like columns → empty string."""
-        col_values = {"name": ["Alice", "Bob"], "age": ["25", "30"]}
-        assert build_status_enrichment(col_values) == ""
+    def test_no_categorical_columns(self):
+        """High-cardinality columns are not listed."""
+        many = [f"v{i}" for i in range(MAX_CATEGORICAL_CARDINALITY + 1)]
+        assert build_status_enrichment({"name": many}) == ""
+        assert build_status_enrichment({}) == ""
 
-    def test_detects_status_column(self):
-        """Columns with status values are detected and grouped."""
-        col_values = {
-            "status": ["present", "late", "absent", "day_off", "on_leave", "pending"],
-            "name": ["Alice", "Bob"],
-        }
-        result = build_status_enrichment(col_values)
-        assert "status" in result.lower()
-        assert "AT WORK" in result
-        assert "present" in result.lower()
-        assert "late" in result.lower()
+    def test_lists_actual_values(self):
+        """The model is shown the real values, whatever the domain."""
+        result = build_status_enrichment({
+            "attendance_status": ["present", "late", "absent"],
+            "category": ["Furniture", "Electronics"],
+        })
+        assert '"attendance_status"' in result and '"category"' in result
+        assert "present, late, absent" in result
+        assert "Furniture, Electronics" in result
 
-    def test_status_column_by_name(self):
-        """Column named 'attendance_status' detected even with few matches."""
-        col_values = {
-            "attendance_status": ["present", "absent", "remote"],
-            "department": ["Engineering", "HR"],
-        }
-        result = build_status_enrichment(col_values)
-        assert "attendance_status" in result
-
-    def test_important_instruction_included(self):
-        """The enrichment includes the IMPORTANT instruction about including late."""
-        col_values = {
-            "status": ["present", "late", "absent"],
-        }
-        result = build_status_enrichment(col_values)
-        assert "IMPORTANT" in result
+    def test_case_insensitive_instruction_included(self):
+        assert "LOWER()" in build_status_enrichment({"status": ["Present", "Absent"]})
 
 
-# ── _find_status_columns tests ───────────────────────────────────────
+# ── _find_categorical_columns tests ──────────────────────────────────
 
-class TestFindStatusColumns:
-    def test_finds_by_values(self):
-        """Two+ matching values → detected."""
-        col_values = {"state": ["present", "absent", "unknown"]}
-        result = _find_status_columns(col_values)
-        assert "state" in result
-
-    def test_finds_by_column_name(self):
-        """Status-named column with one matching value → detected."""
-        col_values = {"attendance_status": ["present", "other"]}
-        result = _find_status_columns(col_values)
-        assert "attendance_status" in result
-
-    def test_ignores_non_status(self):
-        """Normal columns without status values → not detected."""
-        col_values = {"city": ["Delhi", "Mumbai", "Pune"]}
-        result = _find_status_columns(col_values)
-        assert len(result) == 0
+class TestFindCategoricalColumns:
+    def test_keeps_low_cardinality_only(self):
+        limit = MAX_CATEGORICAL_CARDINALITY
+        result = _find_categorical_columns({
+            "at_limit": [str(i) for i in range(limit)],
+            "over_limit": [str(i) for i in range(limit + 1)],
+            "empty": [],
+        })
+        assert set(result) == {"at_limit"}
 
 
 # ── format_passages_for_llm tests ────────────────────────────────────

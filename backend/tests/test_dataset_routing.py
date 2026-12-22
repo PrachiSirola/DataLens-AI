@@ -175,3 +175,15 @@ def test_answer_check_keeps_numbers_quoted_from_the_question():
     text = "There are 3 orders above 5,000."
     assert _validate_answer(text, [{"n": 3}], 1) == text
     assert _validate_answer("There are 4 orders.", [{"n": 3}], 1) == "There are 3 orders."
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM read_text('/etc/hostname')",
+    "SELECT * FROM read_blob('/proc/self/environ')",
+    "SELECT * FROM '/etc/passwd'",
+])
+async def test_export_cannot_read_server_files(two, sql):
+    resp = await two.client.get("/api/query/export", params={"sql": sql})
+    assert resp.status_code == 400
+    ok = await two.client.get("/api/query/export", params={"sql": "SELECT * FROM ecommerce_orders"})
+    assert ok.status_code == 200

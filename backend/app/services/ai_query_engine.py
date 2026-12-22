@@ -395,13 +395,15 @@ async def _call_ollama(messages: list[dict], temperature: float = 0.0) -> str:
 
 def _sanitise_sql(sql: str) -> str:
     """Strip markdown/prose, enforce read-only, add LIMIT if missing."""
+    # Check before extraction, which drops anything that is not a SELECT
+    original = _strip_fences(sql or "").upper()
     sql = _extract_sql(sql) if sql else sql
+    upper = (sql or "").strip().upper()
+    blocked = ("DROP", "DELETE", "INSERT", "UPDATE", "ALTER", "CREATE", "TRUNCATE", "GRANT", "REVOKE", "COPY", "EXPORT", "IMPORT", "ATTACH", "DETACH", "LOAD", "INSTALL", "PRAGMA", "SET")
+    if any(original.startswith(kw) for kw in blocked):
+        raise ValueError("Only SELECT queries are allowed.")
     if not sql:
         return "SELECT 'No valid SQL could be generated' AS error"
-    upper = sql.strip().upper()
-    blocked = ("DROP", "DELETE", "INSERT", "UPDATE", "ALTER", "CREATE", "TRUNCATE", "GRANT", "REVOKE", "COPY", "EXPORT", "IMPORT", "ATTACH", "DETACH", "LOAD", "INSTALL", "PRAGMA", "SET")
-    if any(upper.startswith(kw) for kw in blocked):
-        raise ValueError("Only SELECT queries are allowed.")
     # Append LIMIT if absent and not an aggregation-only query
     if "LIMIT" not in upper:
         agg_only = bool(re.match(r"^\s*SELECT\s+(COUNT|SUM|AVG|MIN|MAX|APPROX_)\b", upper))
