@@ -157,8 +157,7 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
             What can I help you analyse?
           </h1>
           <p className="mt-2 text-sm text-slate-500 text-center max-w-md">
-            Upload CSV or Excel files and ask questions about your data using
-            natural language.
+            Upload CSV or Excel files and chat with your data.
           </p>
 
           {/* Suggested prompts */}
