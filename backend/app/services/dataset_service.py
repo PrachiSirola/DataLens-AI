@@ -7,8 +7,10 @@ Phase 4: Added dual-indexing for PDFs/DOCX:
   - Auto-detection of content type
 """
 
+import asyncio
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 
 from bson import ObjectId
 
@@ -16,22 +18,19 @@ from app.config import settings
 from app.database import get_db
 from app.services.file_processor import process_file, FileProcessingError
 from app.services.duckdb_engine import register_dataframe, drop_table
-from app.services.document_processor import (
-    extract_text_from_pdf,
-    extract_text_from_docx,
-    chunk_pages,
-    is_tabular_content,
-)
+from app.services.document_processor import is_tabular_content
+from app.services.pdf_processor import read_pdf
 from app.services.text_search_engine import (
     store_chunks,
     delete_chunks,
-    get_chunk_count,
+    embed_missing,
 )
 
 logger = logging.getLogger(__name__)
 
 
-ALLOWED_TYPES = {"csv", "xlsx", "xls"}
+ALLOWED_TYPES = {"csv", "xlsx", "xls", "pdf"}
+MAX_PENDING_PDFS = 3  # per user
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
 
@@ -57,9 +56,9 @@ async def upload_dataset(
 
     Flow:
       CSV/Excel → always tabular (DuckDB table)
-      PDF/DOCX  → auto-detect:
-        - If DataFrame has good structure → tabular + knowledge (mixed)
-        - If DataFrame is poor/empty     → knowledge only
+      PDF       → returned as "processing", then read in the background:
+        - text, headings, tables and scans → knowledge chunks
+        - mostly tabular → DuckDB table as well (mixed)
     """
     db = get_db()
 
@@ -69,6 +68,14 @@ async def upload_dataset(
         raise ValueError(f"File too large. Maximum size: {MAX_FILE_SIZE // (1024*1024)} MB.")
     if len(file_bytes) == 0:
         raise ValueError("File is empty.")
+    if file_type == "pdf":
+        if b"%PDF-" not in file_bytes[:1024]:
+            raise ValueError("This file is not a valid PDF.")
+        pending = await db.datasets.count_documents(
+            {"user_id": ObjectId(user_id), "file_type": "pdf", "status": "processing"}
+        )
+        if pending >= MAX_PENDING_PDFS:
+            raise ValueError(f"{pending} PDFs are still being processed. Please wait for one to finish.")
 
     # Create dataset record (status: processing)
     now = datetime.now(timezone.utc)
@@ -98,12 +105,11 @@ async def upload_dataset(
         raw_path.write_bytes(file_bytes)
 
         # ── Route by file type ───────────────────────────────────
-        if file_type in ("csv", "xlsx", "xls"):
-            # Always tabular
-            await _process_tabular(user_id, dataset_id, filename, file_bytes, file_type, dataset_doc)
-        else:
-            # PDF or DOCX → auto-detect
-            await _process_document(user_id, dataset_id, filename, file_bytes, file_type, dataset_doc)
+        if file_type == "pdf":
+            dataset_doc["_id"] = result.inserted_id
+            run_in_background(_process_pdf(user_id, dataset_id, filename, raw_path))
+            return _serialize(dataset_doc)
+        await _process_tabular(user_id, dataset_id, filename, file_bytes, file_type, dataset_doc)
 
         # Update dataset record → ready
         await db.datasets.update_one(
@@ -170,68 +176,71 @@ async def _process_tabular(
     })
 
 
-async def _process_document(
-    user_id: str,
-    dataset_id: str,
-    filename: str,
-    file_bytes: bytes,
-    file_type: str,
-    doc: dict,
-):
-    """
-    Process a PDF or DOCX with auto-detection:
-      - Try tabular extraction first
-      - Always extract text for knowledge chunks
-      - Set content_type to 'mixed' (both) or 'knowledge' (text only)
-    """
-    # ── Step 1: Try tabular extraction ────────────────────────
-    df = None
-    tabular_ok = False
-    try:
-        df = process_file(file_bytes, filename, file_type)
-        tabular_ok = is_tabular_content(df, file_type)
-    except (FileProcessingError, Exception) as e:
-        logger.info(f"Tabular extraction failed for {filename}: {e}")
+# One PDF at a time: OCR and table detection are the backend's heaviest work.
+# Waiting jobs hold only a file path, because the upload is already on disk.
+_pdf_slot = asyncio.Semaphore(1)
+_background: set[asyncio.Task] = set()
 
-    if tabular_ok and df is not None and not df.empty:
-        table_name, row_count, col_count, columns = register_dataframe(
-            user_id=user_id,
-            dataset_id=dataset_id,
-            filename=filename,
-            df=df,
-        )
-        doc.update({
-            "table_name": table_name,
-            "row_count": row_count,
-            "column_count": col_count,
-            "columns": columns,
-        })
 
-    # ── Step 2: Extract text for knowledge / RAG ──────────────
-    if file_type == "pdf":
-        pages = extract_text_from_pdf(file_bytes)
-    elif file_type == "docx":
-        pages = extract_text_from_docx(file_bytes)
-    else:
-        pages = []
+def run_in_background(coro):
+    """Start a task and keep a reference, or asyncio may drop it before it finishes."""
+    task = asyncio.create_task(coro)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
 
-    if pages:
-        chunks = chunk_pages(pages)
-        if chunks:
 
-            store_chunks(user_id, dataset_id, chunks, embeddings=None)
-            doc["chunk_count"] = len(chunks)
+async def _process_pdf(user_id: str, dataset_id: str, filename: str, path: Path):
+    """Read a PDF into searchable chunks, and into a SQL table when it is mostly tabular."""
+    datasets = get_db().datasets
+    key = {"_id": ObjectId(dataset_id), "user_id": ObjectId(user_id)}
+    table_name = ""
+    async with _pdf_slot:
+        if not await datasets.find_one(key, {"_id": 1}):
+            return  # deleted while waiting
+        try:
+            content = await asyncio.to_thread(read_pdf, path)
+            fields = {
+                "content_type": "knowledge",
+                "chunk_count": len(content.chunks),
+                "page_count": content.page_count,
+                "notice": content.notice,
+                "status": "ready",
+            }
+            if content.is_table:
+                try:
+                    df = await asyncio.to_thread(process_file, path.read_bytes(), filename, "pdf")
+                    if is_tabular_content(df, "pdf"):
+                        table_name, rows, cols, columns = register_dataframe(
+                            user_id=user_id, dataset_id=dataset_id, filename=filename, df=df,
+                        )
+                        fields.update({
+                            "content_type": "mixed", "table_name": table_name,
+                            "row_count": rows, "column_count": cols, "columns": columns,
+                        })
+                except Exception as e:
+                    logger.info(f"No SQL table from {filename}: {e}")
 
-    # ── Step 3: Set content type ──────────────────────────────
-    has_table = tabular_ok and doc.get("table_name")
-    has_chunks = doc.get("chunk_count", 0) > 0
+            store_chunks(user_id, dataset_id, content.chunks)
+            await embed_missing(user_id)
+        except Exception as e:
+            logger.error(f"PDF processing failed: {filename}: {e}")
+            message = str(e) if isinstance(e, FileProcessingError) else "This PDF could not be processed."
+            fields = {"status": "error", "error_message": message}
 
-    if has_table and has_chunks:
-        doc["content_type"] = "mixed"
-    elif has_chunks:
-        doc["content_type"] = "knowledge"
-    else:
-        doc["content_type"] = "tabular"  # fallback even if empty
+        result = await datasets.update_one(key, {"$set": fields})
+        if not result.matched_count:  # deleted while processing
+            delete_chunks(user_id, dataset_id)
+            if table_name:
+                drop_table(user_id, table_name)
+            path.unlink(missing_ok=True)
+
+
+async def fail_interrupted_uploads():
+    """PDF jobs live in memory, so a restart ends them. Say so instead of showing them as processing forever."""
+    await get_db().datasets.update_many(
+        {"status": "processing", "file_type": "pdf"},
+        {"$set": {"status": "error", "error_message": "Processing was interrupted. Please upload this file again."}},
+    )
 
 
 async def list_user_datasets(user_id: str) -> list[dict]:
@@ -283,42 +292,6 @@ async def delete_dataset(user_id: str, dataset_id: str) -> bool:
     return True
 
 
-async def get_user_table_names(user_id: str, dataset_ids: list[str] | None = None) -> list[str]:
-    """Get DuckDB table names for a user's datasets."""
-    db = get_db()
-    query = {"user_id": ObjectId(user_id), "status": "ready"}
-    if dataset_ids:
-        query["_id"] = {"$in": [ObjectId(d) for d in dataset_ids]}
-    cursor = db.datasets.find(query, {"table_name": 1})
-    docs = await cursor.to_list(length=200)
-    return [d["table_name"] for d in docs if d.get("table_name")]
-
-
-async def get_user_dataset_ids(user_id: str, dataset_ids: list[str] | None = None) -> list[str]:
-    """Get dataset IDs for a user's ready datasets."""
-    db = get_db()
-    query = {"user_id": ObjectId(user_id), "status": "ready"}
-    if dataset_ids:
-        query["_id"] = {"$in": [ObjectId(d) for d in dataset_ids]}
-    cursor = db.datasets.find(query, {"_id": 1})
-    docs = await cursor.to_list(length=200)
-    return [str(d["_id"]) for d in docs]
-
-
-async def has_knowledge_datasets(user_id: str, dataset_ids: list[str] | None = None) -> bool:
-    """Check if user has any knowledge or mixed content datasets."""
-    db = get_db()
-    query = {
-        "user_id": ObjectId(user_id),
-        "status": "ready",
-        "content_type": {"$in": ["knowledge", "mixed"]},
-    }
-    if dataset_ids:
-        query["_id"] = {"$in": [ObjectId(d) for d in dataset_ids]}
-    count = await db.datasets.count_documents(query)
-    return count > 0
-
-
 def _serialize(doc: dict) -> dict:
     return {
         "id": str(doc["_id"]),
@@ -332,6 +305,8 @@ def _serialize(doc: dict) -> dict:
         "sheet_names": doc.get("sheet_names"),
         "content_type": doc.get("content_type", "tabular"),
         "chunk_count": doc.get("chunk_count"),
+        "page_count": doc.get("page_count"),
+        "notice": doc.get("notice"),
         "status": doc.get("status", "processing"),
         "error_message": doc.get("error_message"),
         "uploaded_at": doc["uploaded_at"],

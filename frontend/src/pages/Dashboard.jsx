@@ -25,6 +25,13 @@ export default function Dashboard() {
     fetchDatasets();
   }, [fetchDatasets]);
 
+  /* PDFs are read in the background: refresh until they are done */
+  useEffect(() => {
+    if (!datasets.some((d) => d.status === "processing")) return;
+    const timer = setTimeout(fetchDatasets, 4000);
+    return () => clearTimeout(timer);
+  }, [datasets, fetchDatasets]);
+
   /* ---- Handlers passed to Layout → DatasetsPanel → FileUpload / DatasetList ---- */
   const handleUploadComplete = useCallback(() => {
     fetchDatasets();

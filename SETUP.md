@@ -189,7 +189,7 @@ In production, serve the site over HTTPS and set `secure=True` on the session co
 ## 5. First use
 
 1. Open http://localhost:5173. You start as a **guest** with your own isolated workspace.
-2. Upload a file from the **Datasets** panel: CSV / XLSX / XLS (max 50 MB) for analytics, or PDF / DOCX for document questions.
+2. Upload a file from the **Datasets** panel: CSV / XLSX / XLS (max 50 MB) for analytics, or PDF for document questions.
 3. Ask questions in plain English. Answers come with a chart, a data table and **Export CSV**.
 4. Click **Correct** under a good answer to teach the model. Review or remove these under **Settings → Learned answers**.
 5. To keep your data, click **Sign Up**: enter name, email and a password, then the 6-digit code emailed to you. Your guest data moves to the new account.
@@ -280,6 +280,39 @@ The machine must be on, awake and online; otherwise the offline SQL generator an
 
 ---
 
+## PDF documents
+
+PDFs are read in the background, one at a time, so a long scan never blocks other requests. The Datasets panel shows when a document is ready.
+
+- Headings, paragraphs and tables are split into passages that stay within one page. A PDF that is mostly a table can also be queried with SQL.
+- Pages without text are read with OCR on the backend. `tesserocr` includes Tesseract, and `backend/tessdata/` holds the English data, so the host needs no system packages. Handwriting is unreliable.
+- If Ollama is offline during the upload, keyword search still works. The missing embeddings are added after the next document question that reaches the model.
+- A restart ends unfinished PDFs. They are marked as failed and must be uploaded again.
+
+---
+
+## Sharing one Ollama between projects
+
+`datalens-sql` is `qwen2.5:7b` with other parameters, so Ollama keeps one copy in memory for both, as long as both use the same context size. With `nomic-embed-text` that is about 5 GB of VRAM in total. In your other projects:
+
+- Use `qwen2.5:7b` or `datalens-sql`, and `nomic-embed-text`.
+- Leave `num_ctx` unset or set it to 4096. Any other value makes Ollama reload the model on every switch between projects.
+
+Set host-wide limits with `sudo systemctl edit ollama`, then `sudo systemctl restart ollama`:
+
+```ini
+[Service]
+Environment="OLLAMA_NUM_PARALLEL=1"
+Environment="OLLAMA_MAX_LOADED_MODELS=2"
+Environment="OLLAMA_CONTEXT_LENGTH=4096"
+Environment="OLLAMA_KEEP_ALIVE=5m"
+Environment="OLLAMA_MAX_QUEUE=64"
+```
+
+Models leave VRAM after 5 idle minutes. DataLens AI sends one call at a time (`OLLAMA_MAX_CONCURRENCY`), and further calls wait in its own queue.
+
+---
+
 ## Running tests
 
 ```bash
@@ -298,7 +331,7 @@ API tests use the fixtures in `tests/conftest.py`: `mongomock_motor` (in-memory 
 
 **Slow first query**: Ollama loads the model into RAM on the first request. Subsequent queries are much faster.
 
-**"No datasets uploaded"**: Upload a CSV, XLSX, PDF, or DOCX file first. The file is parsed and loaded into your personal DuckDB database.
+**"No datasets uploaded"**: Upload a CSV, XLSX or PDF file first. The file is parsed and loaded into your personal DuckDB database.
 
 **No OTP / reset email arrives**: Check `SMTP_EMAIL` and `SMTP_PASSWORD` in `backend/.env` (must be a Gmail App Password) and look for SMTP errors in the backend console.
 

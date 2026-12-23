@@ -125,5 +125,5 @@ class TestBuildKnowledgePrompt:
         messages = build_knowledge_prompt("test", [{"page_num": 1, "content": "data"}])
         system = messages[0]["content"]
         assert "ONLY based on" in system
-        assert "[Page X]" in system
+        assert "[Passage 2]" in system
         assert "Do NOT make up" in system

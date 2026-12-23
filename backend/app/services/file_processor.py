@@ -961,6 +961,7 @@ def process_pdf(file_bytes: bytes, filename: str) -> pd.DataFrame:
                                     all_tables.append(valid_rows)
                     except Exception:
                         pass
+                page.close()  # drop cached page objects
 
         # ── Priority 1: Delimiter-based text parsing ─────────────────
         # Must run BEFORE pdfplumber results.  PDFs with pipe/comma/tab

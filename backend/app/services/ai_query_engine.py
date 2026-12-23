@@ -17,13 +17,12 @@ import logging
 import re
 from datetime import datetime, timezone
 
-import httpx
-
 from app.config import settings
 from app.services.duckdb_engine import get_table_schema, execute_query, get_column_values, detect_shared_columns
 from app.services.query_preprocessor import preprocess_query
 from app.services.query_router import build_status_enrichment
 from app.services.table_router import content_terms, matches_any, route_tables, stem, synonyms, tokens
+from app.services.ollama_client import ollama_post
 from app.services.example_bank import similar_examples, format_examples
 
 logger = logging.getLogger(__name__)
@@ -373,7 +372,6 @@ async def _call_ollama(messages: list[dict], temperature: float = 0.0) -> str:
     POST to the local Ollama chat endpoint.
     Returns raw text, or "" on any failure so the caller can fall back.
     """
-    url = f"{settings.ollama_base_url}/api/chat"
     payload = {
         "model": settings.ollama_model,
         "messages": messages,
@@ -381,11 +379,8 @@ async def _call_ollama(messages: list[dict], temperature: float = 0.0) -> str:
         "options": {"temperature": temperature},
     }
     try:
-        async with httpx.AsyncClient(**settings.ollama_client_options(120.0)) as client:
-            resp = await client.post(url, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            return data.get("message", {}).get("content", "")
+        data = await ollama_post("/api/chat", payload, 120.0)
+        return data.get("message", {}).get("content", "")
     except Exception as e:
         logger.warning(f"Ollama call failed ({e}); using fallback")
         return ""

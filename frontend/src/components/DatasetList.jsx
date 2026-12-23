@@ -1,4 +1,4 @@
-import { FileSpreadsheet, Eye, Trash2, Loader2 } from "lucide-react";
+import { FileSpreadsheet, FileText, Eye, Trash2, Loader2 } from "lucide-react";
 
 export default function DatasetList({ datasets, onDelete, onPreview, deletingId }) {
   if (!datasets || datasets.length === 0) {
@@ -24,7 +24,11 @@ export default function DatasetList({ datasets, onDelete, onPreview, deletingId 
           >
             {/* Icon */}
             <div className="p-1.5 rounded-lg bg-emerald-100/60 shrink-0">
-              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+              {ds.file_type === "pdf" ? (
+                <FileText className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+              )}
             </div>
 
             {/* Info */}
@@ -43,14 +47,28 @@ export default function DatasetList({ datasets, onDelete, onPreview, deletingId 
                   {ds.sheet_names.length > 1 ? "Sheets" : "Sheet"}: {ds.sheet_names.join(", ")}
                 </p>
               )}
-              <p className="text-[10px] text-slate-400">
-                {ds.row_count ?? ds.rows ?? "—"} rows · {ds.column_count ?? ds.columns ?? "—"} cols
-              </p>
+              {ds.status === "processing" ? (
+                <p className="text-[10px] text-emerald-600 flex items-center gap-1">
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Reading document…
+                </p>
+              ) : ds.status === "error" ? (
+                <p className="text-[10px] text-red-600">{ds.error_message}</p>
+              ) : ds.file_type === "pdf" ? (
+                <p className="text-[10px] text-slate-400">
+                  {ds.page_count} {ds.page_count === 1 ? "page" : "pages"}
+                  {ds.row_count != null && ` · ${ds.row_count} rows`}
+                </p>
+              ) : (
+                <p className="text-[10px] text-slate-400">
+                  {ds.row_count ?? ds.rows ?? "—"} rows · {ds.column_count ?? ds.columns ?? "—"} cols
+                </p>
+              )}
+              {ds.notice && <p className="text-[10px] text-amber-700">{ds.notice}</p>}
             </div>
 
             {/* Actions */}
             <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-              {onPreview && (
+              {onPreview && ds.table_name && (
                 <button
                   onClick={() => onPreview(ds._id || ds.id)}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-100/60 transition-colors cursor-pointer"

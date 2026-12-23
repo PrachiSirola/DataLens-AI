@@ -1,6 +1,7 @@
 """Dataset-related Pydantic models (request/response schemas)."""
 
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, Field
 
 
@@ -17,6 +18,8 @@ class DatasetPublic(BaseModel):
     sheet_names: list[str] | None = None  # Excel only: sheets that contained data
     content_type: str = "tabular"  # tabular, knowledge, mixed
     chunk_count: int | None = None  # number of text chunks (knowledge/mixed)
+    page_count: int | None = None  # PDF only
+    notice: str | None = None  # PDF only: pages that were skipped or hard to read
     status: str  # processing, ready, error
     error_message: str | None = None
     uploaded_at: datetime
@@ -27,6 +30,13 @@ class DatasetListResponse(BaseModel):
     total: int
 
 
+class HistoryMessage(BaseModel):
+    """An earlier chat message, used to understand follow-up questions about documents."""
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=20000)
+    query_type: str | None = None
+
+
 class QueryRequest(BaseModel):
     """Natural language query against uploaded datasets."""
     question: str = Field(min_length=1, max_length=2000)
@@ -34,6 +44,7 @@ class QueryRequest(BaseModel):
         None,
         description="Specific datasets to query. If None, queries all user datasets.",
     )
+    history: list[HistoryMessage] = Field(default=[], max_length=10)
 
 
 class QueryResponse(BaseModel):

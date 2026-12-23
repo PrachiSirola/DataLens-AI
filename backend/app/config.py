@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     ollama_model: str = "datalens-sql"
     ollama_embed_model: str = "nomic-embed-text"
     ollama_api_key: str = ""  # bearer token for a remote Ollama behind an authenticating proxy
+    ollama_max_concurrency: int = 1  # calls in flight; the model host is shared with other projects
+    ollama_queue_size: int = 20  # calls allowed to wait before new ones use the offline fallback
+
+    # PDF limits, sized for a 512 MB backend
+    pdf_max_pages: int = 300
+    ocr_max_pages: int = 50  # scanned pages read per document
 
     # SMTP (Gmail)
     smtp_host: str = "smtp.gmail.com"

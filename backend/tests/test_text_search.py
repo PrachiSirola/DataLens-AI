@@ -11,7 +11,6 @@ from app.services.text_search_engine import (
     delete_chunks,
     has_knowledge_chunks,
     get_chunk_count,
-    _cosine_similarity,
     _knowledge_db_path,
 )
 
@@ -25,33 +24,6 @@ class MockChunk:
     end_char: int = 100
 
 
-# ── Cosine similarity tests ──────────────────────────────────────────
-
-class TestCosineSimilarity:
-    def test_identical_vectors(self):
-        v = [1.0, 2.0, 3.0]
-        assert abs(_cosine_similarity(v, v) - 1.0) < 1e-6
-
-    def test_orthogonal_vectors(self):
-        a = [1.0, 0.0]
-        b = [0.0, 1.0]
-        assert abs(_cosine_similarity(a, b)) < 1e-6
-
-    def test_opposite_vectors(self):
-        a = [1.0, 0.0]
-        b = [-1.0, 0.0]
-        assert abs(_cosine_similarity(a, b) - (-1.0)) < 1e-6
-
-    def test_empty_vectors(self):
-        assert _cosine_similarity([], []) == 0.0
-
-    def test_mismatched_lengths(self):
-        assert _cosine_similarity([1.0], [1.0, 2.0]) == 0.0
-
-    def test_zero_vector(self):
-        assert _cosine_similarity([0.0, 0.0], [1.0, 2.0]) == 0.0
-
-
 # ── Storage tests ─────────────────────────────────────────────────────
 
 class TestChunkStorage:
@@ -60,14 +32,12 @@ class TestChunkStorage:
     @pytest.fixture(autouse=True)
     def setup_teardown(self, tmp_path, monkeypatch):
         """Point DuckDB dir to a temp directory."""
-        monkeypatch.setattr(
-            "app.services.text_search_engine._DUCKDB_DIR", tmp_path
-        )
+        monkeypatch.setattr("app.config.settings.data_dir", str(tmp_path))
         self.user_id = "test_user_123"
         self.dataset_id = "ds_001"
         yield
         # Cleanup
-        db_path = tmp_path / f"{self.user_id}_knowledge.duckdb"
+        db_path = tmp_path / "duckdb" / f"{self.user_id}_knowledge.duckdb"
         if db_path.exists():
             db_path.unlink()
 

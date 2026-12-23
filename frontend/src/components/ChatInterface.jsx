@@ -19,6 +19,7 @@ const SUGGESTED_PROMPTS = [
   "Top 10 customers",
   "Monthly report",
 ];
+const DOCUMENT_PROMPTS = ["Summarize this document"];
 
 export default function ChatInterface({ datasets, onUploadComplete }) {
   const { user } = useAuth();
@@ -30,6 +31,11 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
   const fileInputRef = useRef(null);
 
   const hasDatasets = datasets && datasets.length > 0;
+  const ready = (datasets || []).filter((d) => d.status === "ready");
+  const prompts = [
+    ...(ready.some((d) => d.file_type !== "pdf") ? SUGGESTED_PROMPTS : []),
+    ...(ready.some((d) => d.file_type === "pdf") ? DOCUMENT_PROMPTS : []),
+  ];
 
   /* Auto-scroll on new messages */
   useEffect(() => {
@@ -41,7 +47,7 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
     const trimmed = (text ?? input).trim();
     if (!trimmed || loading) return;
 
-    const userMsg = { role: "user", content: dataset ? `${trimmed} (${dataset.label})` : trimmed };
+    const userMsg = { role: "user", content: dataset ? `${trimmed} (${dataset.label})` : trimmed, question: trimmed };
     setMessages((prev) => [...prev, userMsg]);
     setInput("");
     setLoading(true);
@@ -54,6 +60,14 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
         body: JSON.stringify({
           question: trimmed,
           dataset_ids: dataset ? [dataset.id] : null,
+          history: messages
+            .filter((m) => !m.status)
+            .slice(-4)
+            .map((m) => ({
+              role: m.role,
+              content: (m.question && m.role === "user" ? m.question : m.content).slice(0, 2000),
+              query_type: m.queryType,
+            })),
         }),
       });
       const data = await res.json().catch(() => null);
@@ -73,13 +87,15 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
         columns: hasRows ? Object.keys(data.data[0]) : null,
         chart: data.chart_config && data.chart_config.type !== "none" ? data.chart_config : null,
         datasetOptions: data.dataset_options,
+        queryType: data.query_type,
+        sources: data.sources,
         exportable: hasRows && !!data.sql_generated,
       };
       setMessages((prev) => [...prev, botMsg]);
     } catch (err) {
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: `Error: ${err.message}` },
+        { role: "assistant", content: `Error: ${err.message}`, status: true },
       ]);
     } finally {
       setLoading(false);
@@ -114,12 +130,19 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
       onUploadComplete?.();
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: `Uploaded ${file.name} successfully!` },
+        {
+          role: "assistant",
+          status: true, // a status message, not part of the conversation
+          content:
+            data?.status === "processing"
+              ? `Uploaded ${file.name}. I'm reading it now; the Datasets panel shows when it is ready.`
+              : `Uploaded ${file.name} successfully!`,
+        },
       ]);
     } catch (err) {
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: `Upload failed: ${err.message}` },
+        { role: "assistant", content: `Upload failed: ${err.message}`, status: true },
       ]);
     } finally {
       setLoading(false);
@@ -157,13 +180,13 @@ export default function ChatInterface({ datasets, onUploadComplete }) {
             What can I help you analyse?
           </h1>
           <p className="mt-2 text-sm text-slate-500 text-center max-w-md">
-            Upload CSV or Excel files and chat with your data.
+            Upload CSV, Excel or PDF files and chat with your data.
           </p>
 
           {/* Suggested prompts */}
-          {hasDatasets && (
+          {prompts.length > 0 && (
             <div className="flex flex-wrap gap-2 mt-6 justify-center">
-              {SUGGESTED_PROMPTS.map((prompt) => (
+              {prompts.map((prompt) => (
                 <button
                   key={prompt}
                   onClick={() => sendMessage(prompt)}
@@ -277,7 +300,7 @@ function InputBar({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".csv,.xlsx,.xls"
+          accept=".csv,.xlsx,.xls,.pdf"
           className="hidden"
           onChange={onFileUpload}
         />
@@ -368,6 +391,26 @@ function ChatMessage({ message, index, onExportCSV, onPickDataset, loading }) {
               </button>
             ))}
           </div>
+        )}
+
+        {/* Document pages the answer came from */}
+        {message.sources?.length > 0 && (
+          <details className="mt-3 text-xs">
+            <summary className="font-medium text-emerald-600 hover:text-emerald-700 cursor-pointer">
+              Sources: {message.sources.length === 1 ? "page" : "pages"}{" "}
+              {message.sources.map((s) => s.page).join(", ")}
+            </summary>
+            <ul className="mt-2 space-y-2">
+              {message.sources.map((s) => (
+                <li key={`${s.document}-${s.page}`} className="p-3 rounded-xl bg-emerald-50 text-slate-700">
+                  <p className="font-medium">
+                    {s.document ? `${s.document}, page ${s.page}` : `Page ${s.page}`}
+                  </p>
+                  <p className="mt-1 whitespace-pre-wrap">{s.excerpt}</p>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
 
         {/* SQL collapsible */}

@@ -9,6 +9,7 @@ from app.config import settings
 from app.database import db
 from app.routes import auth, dashboard, datasets, query
 from app.services.auth_service import cleanup_stale_guests
+from app.services.dataset_service import fail_interrupted_uploads
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ async def lifespan(app: FastAPI):
     # Connect to MongoDB
     await db.connect()
     logger.info("MongoDB connected")
+    await fail_interrupted_uploads()
 
     # Start guest cleanup task
     cleanup_task = asyncio.create_task(_guest_cleanup_loop())

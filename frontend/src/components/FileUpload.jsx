@@ -31,7 +31,7 @@ export default function FileUpload({ onUploadComplete }) {
       const data = await res.json();
 
       if (res.ok) {
-        setUploadStatus({ success: true, message: data.message || `${file.name} uploaded!` });
+        setUploadStatus({ success: true, message: data.status === "processing" ? `${file.name} uploaded. Reading it now…` : `${file.name} uploaded!` });
         onUploadComplete?.();
       } else {
         setUploadStatus({ success: false, message: data.detail || "Upload failed." });
@@ -81,7 +81,7 @@ export default function FileUpload({ onUploadComplete }) {
         <input
           ref={fileInputRef}
           type="file"
-          accept=".csv,.xlsx,.xls"
+          accept=".csv,.xlsx,.xls,.pdf"
           className="hidden"
           onChange={handleChange}
         />
@@ -100,7 +100,7 @@ export default function FileUpload({ onUploadComplete }) {
               <p className="text-xs text-slate-600">
                 <span className="font-medium text-emerald-600">Click to upload</span> or drag & drop
               </p>
-              <p className="text-[10px] text-slate-400 mt-0.5">CSV, XLS, XLSX</p>
+              <p className="text-[10px] text-slate-400 mt-0.5">CSV, XLS, XLSX, PDF</p>
             </div>
           </>
         )}

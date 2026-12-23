@@ -222,16 +222,16 @@ async def _delete_user_data(user_id: str):
 
     # Delete datasets
     datasets = db.client[db.db_name]["datasets"]
-    await datasets.delete_many({"user_id": user_id})
+    await datasets.delete_many({"user_id": ObjectId(user_id)})
 
     # Delete sessions
     sessions = db.client[db.db_name]["sessions"]
     await sessions.delete_many({"user_id": user_id})
 
-    # Delete DuckDB file
-    duckdb_path = settings.duckdb_dir / f"{user_id}.duckdb"
-    if duckdb_path.exists():
-        duckdb_path.unlink()
+    # Delete DuckDB files: tables and document text
+    for name in (user_id, f"{user_id}_knowledge"):
+        for suffix in ("duckdb", "duckdb.wal"):
+            (settings.duckdb_dir / f"{name}.{suffix}").unlink(missing_ok=True)
 
     # Delete uploads directory
     uploads_path = settings.uploads_dir / user_id

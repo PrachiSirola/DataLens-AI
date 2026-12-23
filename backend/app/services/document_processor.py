@@ -1,12 +1,12 @@
 """
 Document Processor — Phase 4 of DataLensAI.
 
-Extracts full text from PDFs and DOCX files, chunks it into
+Extracts full text from DOCX files (PDFs: see pdf_processor), chunks it into
 retrieval-ready segments with page tracking.  Used for knowledge /
 prose documents that cannot be queried with SQL.
 
 Pipeline:
-  1. extract_text_from_pdf / extract_text_from_docx → page-level text
+  1. extract_text_from_docx → page-level text
   2. chunk_pages → overlapping TextChunk objects with page refs
   3. is_tabular_content → decide SQL vs. knowledge path
 """
@@ -32,44 +32,6 @@ class TextChunk:
     chunk_index: int
     start_char: int
     end_char: int
-
-
-# ── PDF text extraction ──────────────────────────────────────────────
-
-def extract_text_from_pdf(file_bytes: bytes) -> list[dict]:
-    """
-    Extract text from every page of a PDF.
-
-    Returns
-    -------
-    list[dict]
-        ``[{"page": 1, "text": "..."}, ...]``
-    """
-    import pdfplumber
-
-    pages: list[dict] = []
-    try:
-        with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
-            for i, page in enumerate(pdf.pages, 1):
-                text = page.extract_text() or ""
-                if text.strip():
-                    pages.append({"page": i, "text": text.strip()})
-    except Exception as e:
-        logger.error(f"pdfplumber text extraction failed: {e}")
-
-    # Fallback: pypdf when pdfplumber yields nothing
-    if not pages:
-        try:
-            from pypdf import PdfReader
-            reader = PdfReader(io.BytesIO(file_bytes))
-            for i, page in enumerate(reader.pages, 1):
-                text = page.extract_text() or ""
-                if text.strip():
-                    pages.append({"page": i, "text": text.strip()})
-        except Exception as e:
-            logger.error(f"pypdf fallback failed: {e}")
-
-    return pages
 
 
 # ── DOCX text extraction ─────────────────────────────────────────────
